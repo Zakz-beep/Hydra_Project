@@ -1,8 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getHyperliquidCatalog, searchCatalog } from '../../../lib/chart-studio/hyperliquidCatalog';
+import { getAlpacaCatalog } from '../../../lib/chart-studio/alpaca';
+import { ALPACA_FEEDS, AlpacaFeed } from '../../../lib/chart-studio/types';
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 export async function GET(req: NextRequest) {
   const provider = req.nextUrl.searchParams.get('provider'); const q = (req.nextUrl.searchParams.get('q') || '').slice(0, 80);
   try {
+    if (provider === 'alpaca') {
+      const feed = (req.nextUrl.searchParams.get('feed') || 'iex') as AlpacaFeed;
+      if (!ALPACA_FEEDS.includes(feed)) throw new Error('Invalid Alpaca feed');
+      const catalog = await getAlpacaCatalog(); const term = q.trim().toUpperCase();
+      const matches = catalog.filter(i => (i.symbol.includes(term) || i.name.toUpperCase().includes(term)) && (req.nextUrl.searchParams.get('scope') !== 'overnight' || i.overnightTradable === true)).sort((a, b) => Number(b.symbol === term) - Number(a.symbol === term) || a.symbol.localeCompare(b.symbol));
+      const requested = Number(req.nextUrl.searchParams.get('limit') || 50);
+      const limit = Number.isFinite(requested) ? Math.max(1, Math.min(5000, Math.floor(requested))) : 50;
+      return NextResponse.json(matches.slice(0, limit).map(i => ({ ...i, feed })), { headers: { 'X-Total-Count': String(matches.length), 'X-Catalog-Count': String(catalog.length) } });
+    }
     if (provider === 'hyperliquid') {
       const catalog = await getHyperliquidCatalog();
       const matches = searchCatalog(catalog, q, req.nextUrl.searchParams.get('scope') || 'all');

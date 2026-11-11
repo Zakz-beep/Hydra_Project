@@ -1,8 +1,8 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { X, RotateCcw } from 'lucide-react';
-import { ChartAppearance, appearanceDefaults } from '../../../lib/chart-studio/appearance';
-interface Props { value: ChartAppearance; light: boolean; onChange: (v: ChartAppearance) => void; onPreset: (v: ChartAppearance, light: boolean) => void; onClose: () => void }
+import { ChartAppearance, appearanceDefaults, CLASSIC_APPEARANCE } from '../../../lib/chart-studio/appearance';
+interface Props { value: ChartAppearance; light: boolean; desktop?: boolean; onChange: (v: ChartAppearance) => void; onPreset: (v: ChartAppearance, light: boolean) => void; onClose: () => void }
 export default function ChartSettings(p: Props) {
   const dialog = useRef<HTMLDialogElement>(null); const [tab, setTab] = useState('Symbol');
   useEffect(() => { const el = dialog.current; el?.showModal(); return () => el?.close(); }, []);
@@ -19,6 +19,6 @@ export default function ChartSettings(p: Props) {
     <header><div><h2 id="cs-settings-title">Chart settings</h2><p>Make this chart yours</p></div><button aria-label="Close chart settings" onClick={p.onClose}><X size={20} /></button></header>
     <div className="cs-settings-body"><nav aria-label="Settings sections">{['Symbol', 'Canvas'].map(t => <button key={t} aria-pressed={tab === t} onClick={() => setTab(t)}>{t}</button>)}</nav><div className="cs-settings-content">
       {tab === 'Symbol' ? <><h3>Candles</h3>{color('up', 'Bullish body')}{color('down', 'Bearish body')}{toggle('wicks', 'Show wicks')}{color('wickUp', 'Bullish wick')}{color('wickDown', 'Bearish wick')}{toggle('borders', 'Show borders')}{color('borderUp', 'Bullish border')}{color('borderDown', 'Bearish border')}{toggle('volume', 'Show volume')}<p className="cs-setting-hint">Native canvas rendering follows your display resolution. Scroll or pinch to zoom; drag an axis to adjust its scale.</p></> : <><h3>Appearance presets</h3><div className="cs-preset-list">{['Dark', 'Light', 'Midnight'].map((name, i) => <button key={name} onClick={() => p.onPreset({ ...appearanceDefaults(i === 1), ...(i === 2 ? { background: '#080b10', grid: '#151923' } : {}) }, i === 1)}><i style={{ background: ['#131722', '#ffffff', '#080b10'][i] }} />{name}</button>)}</div><h3>Canvas</h3>{color('background', 'Chart background')}{color('text', 'Scale text')}{color('grid', 'Grid color')}{color('crosshair', 'Crosshair color')}<label className="cs-setting-row"><span>Grid lines</span><select aria-label="Grid lines" value={p.value.gridMode} onChange={e => set('gridMode', e.target.value as ChartAppearance['gridMode'])}><option value="both">Horizontal & vertical</option><option value="horizontal">Horizontal only</option><option value="none">Hidden</option></select></label>{toggle('watermark', 'Symbol watermark')}</>}
-    </div></div><footer><button onClick={() => p.onChange(appearanceDefaults(p.light))}><RotateCcw size={14} />Reset defaults</button><span>Changes save automatically</span><button className="cs-primary" onClick={p.onClose}>Done</button></footer>
+    </div></div><footer><button onClick={() => p.onPreset(p.desktop ? CLASSIC_APPEARANCE : appearanceDefaults(p.light), p.desktop || p.light)}><RotateCcw size={14} />Reset defaults</button><span>Changes save automatically</span><button className="cs-primary" onClick={p.onClose}>Done</button></footer>
   </dialog>;
 }

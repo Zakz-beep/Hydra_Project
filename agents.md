@@ -1,6 +1,28 @@
 # 🧠 VRP Dashboard — Project Memory for AI Agents
 
+## Dispersion research (DISP)
+
+Read [Dispersion methodology](docs/dispersion-research.md) before editing `python/dispersion/` or its dashboard. API 8009 uses actual partial ETF top holdings and native Alpaca IV for an explicit swing scanner. Preserve exact shared expiry, paired ATM call/put IV, dated OI/quotes, XNYS freshness and unfilled session gaps. Partial baskets never publish whole-ETF implied correlation, automated signals, strength or trade blueprints. IV-RV ranks are descriptive, not directional stock picks or profit probabilities. Failed SVI fits have no synthetic curve. Provider defaults for The Greeks remain compatible.
+
+## Automatic Hedge flow
+
+Read [Hedge flow methodology](docs/hedge-flow-map.md) before editing its engine/UI. The Greeks → Hedge flow defaults to automatic source polling while visible; native IV/spot changes reprice a matched frozen-reference OI book. Preserve exact contract matching, per-contract native IV, capture/quote/spot timestamps, stale-source exclusion and missing/new contract counts. OI changes never become price/IV flow. Automatic mode is estimated rehedging under explicit dealer assumptions, not observed trades or tick streaming. Manual scenarios and the separate quote-derived IV monitor remain available.
+
+## Insider Activity (INS)
+
+Read [Insider Activity methodology](docs/insider-activity.md) before editing `python/insider_*.py`, `/api/insider`, or the INS page. The LuxAlgo `insider-transactions` dump is a public SEC Forms 3/4/5 ownership archive; sync is explicit, pinned to a data-repository commit and kept separate in `python/data/insider/`. `latest.json` is only an ingest-day delta. Preserve source provenance, amendment/revision exclusions, nullable reported value, filing versus transaction dates, stale-source warnings and local coverage. Only eligible non-derivative P/A and S/D rows enter P/S metrics. No illegal-trading, real-time, causal, point-in-time-backtest or automatic trade claims. The registered API is 8017, proxied through Next.js; terminal code INS uses the global ticker.
+
 ## MarketData historical Greeks
+
+Historical **Bayesian Pattern Lab** uses `python/bayesian_history.py` and `/marketdata/bayesian`. Read [Bayesian methodology](docs/bayesian-history.md) before editing it. Preserve disjoint matched/control groups, unknown-feature exclusion, fixed non-overlapping horizon sampling, strict outcome-end-before-signal updates, exact-session missing-data gaps and prior-only labels. Targets are next-open to horizon-close underlying events, not option P&L. No automatic imports, live Alpaca promotion, causal claims or vintage-correct backtest claims. Compact feature caches include scope/capture/body hash/model settings; ordinary import limits remain 90 days while local Bayesian research allows 730.
+
+Historical **Options Strategy Lab** compares editable same-expiry legs, modeled payoff curves and exact-contract archived liquidation P&L. Read [strategy methodology](docs/options-strategy-history.md) before modifying it. Preserve signed quantities ×100, bid/ask entry/exit direction, round-trip fees, capture validation and missing-session gaps. It is a manual EOD entry illustration, not the underlying GEX signal backtest. No live fill, assignment, margin or probability-of-profit claims; no automatic paid imports.
+
+Strategy workspace v2 adds first-order delta/vega/theta/rho and second-order gamma/vanna/volga/charm. Use signed position Greeks, never OI exposure fields. Vega/rho are per percentage point; volga per squared IV pp; theta/charm per elapsed calendar day. At expiry or spot zero Greeks are null. Plotly uses numeric spot axes, with entry/scenario tables and optional multi-strategy comparison.
+
+Strategy v3 adds an LWC underlying-price/options-P&L workspace via `python/options_price_context.py`. Walls/flip/max pain are frozen entry-EOD levels for the exact selected expiry, never future or daily-updated levels. Expected move uses paired near-ATM entry IV and the same stock-close/horizon as realized price change; no filled prices, automatic imports or PoP claims. Pinning candidate requires three consecutive post-entry closes near a wall at ≤3 DTE; it is only an EOD heuristic. Split P&L line series at missing sessions because LWC lines can bridge whitespace. Read the Price × options section of the strategy guide.
+
+Historical **BSM vs Heston** is a separate research lab. Read [Heston GEX methodology](docs/heston-gex.md) before modifying `python/heston_research.py` or its comparison UI. Preserve identical 7–90-day eligible contract/OI universes, true Heston spot repricing, calibration diagnostics, capture validation and cached full-universe calibration before expiry filtering. Model selection does not change live Alpaca, existing BSM surfaces or backtests. No provider credits are spent by calibration; no failed fit may fall back under a Heston label.
 
 Read [MarketData history methodology](docs/marketdata-history.md) before editing historical imports, replay or backtests. `python/marketdata_provider.py`, `marketdata_history.py` and `marketdata_model.py` use a separate immutable EOD archive. Historical provider Greeks are unavailable: reconstruct IV/BSM with explicit assumed rate/dividend yield, never current Alpaca Greeks. Keep tokens only in ignored `python/.env.marketdata`. Imports consume credits only on explicit request; preserve cache scopes, cancellation and missing data. GEX uses USD per 1% move, no fabricated flip, and max pain only per actual expiry. Backtest signals at D EOD enter next exchange-session open and exit that close; never bridge missing sessions or call underlying returns options P&L. Read the guide's vintage, OI, exercise and Bayesian posterior limitations.
 
@@ -13,6 +35,10 @@ Read [expiry levels methodology](docs/greeks-expiry-levels.md) before changing s
 ## Options Contract Workspace
 
 Read [Contract Workspace guide](docs/contract-workspace.md) before editing selected-contract charts or streaming. `python/options_workspace.py` adds REST history and one shared MessagePack Alpaca WebSocket on the existing Greeks API; the dedicated Next SSE route preserves cancellation. Keep indicative events separate from historical OHLC/volume, quote age separate from link heartbeat, native snapshot Greeks separate from streaming quotes, and tape gaps explicit. Close subscriptions on contract change/unmount; never expose credentials or add order execution implicitly.
+
+## Alpaca historical prices
+
+Read [Alpaca History](docs/alpaca-history.md) before editing this provider. `python/alpaca_history.py` exposes exact-contract price/volume history, active/inactive discovery and a separate replaceable query cache. Never attach current OI/IV/Greeks to old bars or promote it to GEX/strategy backtests. Preserve completed NY dates, native feed provenance, exact timestamp comparisons, missing bars and explicit loads. Replay is full-bar playback, not knowledge of the close at bar start. MarketData and captured-snapshot archives remain separate.
 
 ## Alpaca options migration
 
@@ -45,6 +71,8 @@ Event Reaction uses captured release timestamps and completed Yahoo 5-minute bar
 Read [research methodology](docs/greeks-market-research.md) before changing these Greeks tabs. ETF and constituent GEX are independent call-positive/put-negative model exposures, not observed dealer positions; never inherit the ETF gamma sign or multiply it by holding weights to manufacture stock GEX. RV/VIX uses the S&P 500 price index with a 30-calendar-day daily-close variance proxy and 365-day scaling. Keep backward context separate from matured forward evaluation, preserve missing data, and label the daily sampling approximation and holdings date limitations.
 
 ## Main dashboard terminal commands
+
+GP is now labeled Supercharts and opens a local saved-layout landing, also available at `/supercharts`. Create/open a layout enters `/supercharts/workspace`; each layout scopes Chart Studio storage separately and the previous `vrp.chart-studio.v1` workspace remains available. Search/sort/favorites and layout actions are local browser UI; screener/heatmap tiles are explicitly UI previews. `/terminal` remains a direct Chart Studio entry. See [implementation](implementation.md) and [UI verification](docs/supercharts-ui-verification.md).
 
 Before adding or changing ticker/function codes, page navigation or the Bloomberg-style controller, read [Terminal agents.md](vrp-claude/public/terminal/agents.md). The single registry is `vrp-claude/app/lib/terminal/commands.ts`; actual renderers live in `app/page.tsx`. Do not add a visible code without a working page and ticker adapter. The new controller uses `useTerminalNavigation` plus URL/browser history, replacing the old `appMode` navigation described later in this historical memory.
 

@@ -10,8 +10,20 @@ export interface HistoricalLevels {
   vanna_exposure: number | null; charm_exposure: number | null; mean_iv: number | null;
 }
 export interface HistoricalContract {
+  t: number;
   symbol: string; expiry: string; side: string; strike: number; oi: number; volume: number | null;
   bid: number; ask: number; iv: number; delta: number; gamma: number; theta: number; vega: number; gex: number;
+}
+export interface HestonComparisonResult {
+  version: string; date: string; captured_at: string; spot: number; selected_expiries: string[];
+  calibration_parameters: Record<'v0'|'kappa'|'theta'|'xi'|'rho', number>;
+  diagnostics: {calibration_quotes: number; universe_contracts: number; source_contracts: number;
+    oi_coverage: number; price_rmse: number; holdout_rmse: number|null; inside_spread: number;
+    max_gamma_relative_error: number; feller_margin: number; starts: number; converged_starts: number;
+    elapsed_seconds: number; fit_status: string};
+  models: Record<'bsm'|'heston', {levels: Pick<HistoricalLevels,'gex'|'gross_gex'|'gamma_flip'|'call_wall'|'put_wall'|'max_pain'>;
+    contracts_used: number; profile: {strike: number; call: number; put: number; net: number}[]; curve: number[]}>;
+  spot_grid: number[]; warnings: string[]; research_parameters: HistoryParameters;
 }
 export interface HistoricalDay extends HistoricalLevels {
   date: string; spot: number | null; raw_contracts: number; contracts_used: number;
@@ -33,6 +45,8 @@ export interface HistoryStatus {
   configured: boolean; dates: {day: string; scope: number; captured: string}[]; jobs: ImportJob[];
 }
 export interface HistoryAnalysis {
+  price_bars: {date:string; o:number; h:number; l:number; c:number; v:number|null; captured_at:string}[];
+  session_calendar: HistorySession[];
   parameters: HistoryParameters; model_version: string; days: HistoricalDay[];
   gaps: {date: string; reason: string}[]; requested_sessions: number; methodology: string[];
   backtest: {
@@ -44,6 +58,7 @@ export interface HistoryAnalysis {
       posterior_up: number; credible_interval: number[]; prior: string}[];
   };
 }
+export interface HistorySession {date:string; previous_session:string; next_session?:string; open_at:number; close_at:number}
 export async function marketdata<T>(path: string, body?: unknown, method = body ? 'POST' : 'GET', signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api/greeks/marketdata/${path}`, {
     method, headers: body ? {'Content-Type': 'application/json'} : undefined,

@@ -12,15 +12,16 @@ interface Props {
 }
 
 const OVEREXT_CONFIG = {
-  EXTREME:      { color: "text-rose-400",    bg: "bg-rose-500/15",    border: "border-rose-500/40",    label: "EXTREME",     emoji: "🔥", desc: "Harga sudah >2σ di luar EM — mean reversion sangat likely" },
-  EXTENDED:     { color: "text-orange-400",  bg: "bg-orange-500/15",  border: "border-orange-500/40",  label: "EXTENDED",    emoji: "⚠️",  desc: "Harga di antara 1.5-2σ — stretched, perhatikan reversal" },
-  AT_BOUNDARY:  { color: "text-yellow-400",  bg: "bg-yellow-500/15",  border: "border-yellow-500/40",  label: "AT BOUNDARY", emoji: "📍", desc: "Harga mendekati batas 1σ — potensi rejection atau breakout" },
-  WITHIN_RANGE: { color: "text-emerald-400", bg: "bg-emerald-500/15", border: "border-emerald-500/40", label: "WITHIN EM",   emoji: "✅", desc: "Harga masih di dalam expected range — normal" },
+  UNAVAILABLE:  { color: "text-zinc-400", bg: "bg-zinc-800/30", border: "border-zinc-700", label: "UNAVAILABLE", emoji: "—", desc: "Perbandingan harga belum tersedia dari sesi Alpaca yang cocok." },
+  EXTREME:      { color: "text-rose-400",    bg: "bg-rose-500/15",    border: "border-rose-500/40",    label: "EXTREME",     emoji: "🔥", desc: "Pergerakan dari previous close melebihi 2× estimasi 1 hari. Ini bukan sinyal reversal." },
+  EXTENDED:     { color: "text-orange-400",  bg: "bg-orange-500/15",  border: "border-orange-500/40",  label: "EXTENDED",    emoji: "⚠️",  desc: "Pergerakan dari previous close mencapai 1,5–2× estimasi 1 hari." },
+  AT_BOUNDARY:  { color: "text-yellow-400",  bg: "bg-yellow-500/15",  border: "border-yellow-500/40",  label: "AT BOUNDARY", emoji: "📍", desc: "Pergerakan dari previous close mencapai 1–1,5× estimasi 1 hari." },
+  WITHIN_RANGE: { color: "text-emerald-400", bg: "bg-emerald-500/15", border: "border-emerald-500/40", label: "WITHIN EM",   emoji: "✓", desc: "Pergerakan dari previous close masih di bawah 1× estimasi 1 hari." },
 };
 
 /** Visual ruler showing spot price position relative to EM bands */
 function EMRuler({ data }: { data: ExpectedMoveResponse }) {
-  if (!data.standard_periods.length) return null;
+  if (!data.standard_periods.length || data.prev_close === null) return null;
   const p = data.standard_periods[0]; // 1D EM
 
   // Total visual range = ±2.5σ from prev_close
@@ -35,21 +36,21 @@ function EMRuler({ data }: { data: ExpectedMoveResponse }) {
 
   const centerPct = toPct(center);
   const spotPct = toPct(data.spot);
-  const lower2s = toPct(p.lower_2s);
-  const lower1s = toPct(p.lower_1s);
-  const upper1s = toPct(p.upper_1s);
-  const upper2s = toPct(p.upper_2s);
-  const highPct = toPct(data.day_high);
-  const lowPct = toPct(data.day_low);
+  const lower2s = toPct(center - p.em_2sigma);
+  const lower1s = toPct(center - p.em_1sigma);
+  const upper1s = toPct(center + p.em_1sigma);
+  const upper2s = toPct(center + p.em_2sigma);
+  const highPct = data.day_high === null ? null : toPct(data.day_high);
+  const lowPct = data.day_low === null ? null : toPct(data.day_low);
 
   return (
     <div className="space-y-2">
       <div className="flex justify-between text-[9px] font-mono text-zinc-600">
-        <span>${p.lower_2s.toFixed(0)}</span>
-        <span>${p.lower_1s.toFixed(0)}</span>
+        <span>${(center - p.em_2sigma).toFixed(0)}</span>
+        <span>${(center - p.em_1sigma).toFixed(0)}</span>
         <span className="text-zinc-400">Prev ${center.toFixed(0)}</span>
-        <span>${p.upper_1s.toFixed(0)}</span>
-        <span>${p.upper_2s.toFixed(0)}</span>
+        <span>${(center + p.em_1sigma).toFixed(0)}</span>
+        <span>${(center + p.em_2sigma).toFixed(0)}</span>
       </div>
 
       {/* Main ruler */}
@@ -74,10 +75,10 @@ function EMRuler({ data }: { data: ExpectedMoveResponse }) {
         <div className="absolute top-0 h-full w-px bg-red-500/40" style={{ left: `${upper2s}%` }} />
 
         {/* Day range bar (high-low) */}
-        <div
+        {highPct !== null && lowPct !== null && <div
           className="absolute top-3 h-4 bg-indigo-500/20 border-y border-indigo-500/30 rounded-sm"
           style={{ left: `${lowPct}%`, width: `${Math.max(highPct - lowPct, 0.5)}%` }}
-        />
+        />}
 
         {/* Center line (prev close) */}
         <div
@@ -94,8 +95,8 @@ function EMRuler({ data }: { data: ExpectedMoveResponse }) {
 
       {/* Legend */}
       <div className="flex justify-center gap-4 text-[9px] font-mono text-zinc-600">
-        <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-emerald-500/40" /> 1σ (68%)</span>
-        <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-red-500/30" /> 2σ (95%)</span>
+        <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-emerald-500/40" /> ±1σ model</span>
+        <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-red-500/30" /> ±2σ model</span>
         <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-indigo-500/40" /> Day Range</span>
         <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-full bg-white border border-indigo-400" style={{ width: 8, height: 8 }} /> Spot</span>
       </div>
@@ -136,7 +137,7 @@ export default function ExpectedMove({ ticker }: Props) {
     return () => clearInterval(iv);
   }, [load]);
 
-  const regime = data?.overextension_regime ?? "WITHIN_RANGE";
+  const regime = data?.overextension_regime ?? "UNAVAILABLE";
   const cfg = OVEREXT_CONFIG[regime];
 
   return (
@@ -157,7 +158,7 @@ export default function ExpectedMove({ ticker }: Props) {
         <div className="flex items-center gap-2">
           {data && (
             <span className="text-[9px] font-mono text-zinc-500">
-              IV {data.annualized_iv.toFixed(1)}%
+              {data.annualized_iv !== null ? `IV ${data.annualized_iv.toFixed(1)}%` : 'IV unavailable'}
             </span>
           )}
           <button
@@ -180,6 +181,14 @@ export default function ExpectedMove({ ticker }: Props) {
 
       {data && (
         <div className="p-4 space-y-4">
+          {(data.cache_stale || (data.quote_spot_gap_minutes ?? 0) > 15 || (data.quote_age_minutes ?? 0) > 60) && <p role="status" className="rounded border border-amber-800/60 bg-amber-950/20 p-3 text-[10px] leading-5 text-amber-200">
+            {data.cache_stale ? 'Snapshot cache is stale. ' : ''}
+            {(data.quote_age_minutes ?? 0) > 60 ? `Latest option quote is ${data.quote_age_minutes} minutes old; this is a last-observed IV, not a current market quote. ` : ''}
+            {(data.quote_spot_gap_minutes ?? 0) > 15 ? `Option quote and underlying spot differ by ${data.quote_spot_gap_minutes} minutes. IV/spot comparisons may be distorted. ` : ''}
+            {data.quote_newest ? `Latest option quote: ${new Date(data.quote_newest).toLocaleString()}. ` : ''}
+            {data.spot_timestamp ? `Spot: ${new Date(data.spot_timestamp).toLocaleString()}.` : ''}
+          </p>}
+          {!data.standard_periods.length && <p role="status" className="rounded border border-amber-800/60 p-3 text-xs text-amber-200">No near-ATM option quote passed the IV quality check. Expected Move is unavailable for this snapshot.</p>}
 
           {/* ── Visual Ruler ───────────────────────── */}
           <EMRuler data={data} />
@@ -189,11 +198,11 @@ export default function ExpectedMove({ ticker }: Props) {
             {/* Actual Move */}
             <div className="rounded-lg border border-zinc-800/50 bg-zinc-900/40 p-2.5 text-center">
               <div className="text-[9px] font-mono text-zinc-500 uppercase mb-1">Actual Move</div>
-              <div className={`text-sm font-mono font-bold ${data.actual_move >= 0 ? "text-emerald-400" : "text-red-400"}`}>
-                {data.actual_move >= 0 ? "+" : ""}{data.actual_move.toFixed(2)}
+              <div className={`text-sm font-mono font-bold ${data.actual_move === null ? "text-zinc-400" : data.actual_move >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+                {data.actual_move === null ? '—' : `${data.actual_move >= 0 ? '+' : ''}${data.actual_move.toFixed(2)}`}
               </div>
               <div className="text-[9px] font-mono text-zinc-600">
-                {data.actual_move_pct >= 0 ? "+" : ""}{data.actual_move_pct.toFixed(3)}%
+                {data.actual_move_pct === null ? 'No matched prior close' : `${data.actual_move_pct >= 0 ? '+' : ''}${data.actual_move_pct.toFixed(3)}%`}
               </div>
             </div>
 
@@ -201,10 +210,10 @@ export default function ExpectedMove({ ticker }: Props) {
             <div className="rounded-lg border border-zinc-800/50 bg-zinc-900/40 p-2.5 text-center">
               <div className="text-[9px] font-mono text-zinc-500 uppercase mb-1">1D EM (1σ)</div>
               <div className="text-sm font-mono font-bold text-cyan-400">
-                ±{data.em_1d.toFixed(2)}
+                {data.em_1d === null ? '—' : `±${data.em_1d.toFixed(2)}`}
               </div>
               <div className="text-[9px] font-mono text-zinc-600">
-                ±{data.standard_periods[0]?.em_1sigma_pct.toFixed(3) ?? "—"}%
+                {data.standard_periods[0] ? `±${data.standard_periods[0].em_1sigma_pct.toFixed(3)}%` : '—'}
               </div>
             </div>
 
@@ -212,10 +221,10 @@ export default function ExpectedMove({ ticker }: Props) {
             <div className={`rounded-lg border p-2.5 text-center ${cfg.border} ${cfg.bg}`}>
               <div className="text-[9px] font-mono text-zinc-500 uppercase mb-1">Overextension</div>
               <div className={`text-sm font-mono font-bold ${cfg.color}`}>
-                {data.overextension.toFixed(2)}σ
+                {data.overextension === null ? '—' : `${data.overextension.toFixed(2)}σ`}
               </div>
               <div className="text-[9px] font-mono text-zinc-600">
-                {regime === "WITHIN_RANGE" ? "dalam batas" : "di luar EM"}
+                {regime === "UNAVAILABLE" ? "belum tersedia" : regime === "WITHIN_RANGE" ? "dalam batas" : "di luar EM"}
               </div>
             </div>
 
@@ -223,10 +232,10 @@ export default function ExpectedMove({ ticker }: Props) {
             <div className="rounded-lg border border-zinc-800/50 bg-zinc-900/40 p-2.5 text-center">
               <div className="text-[9px] font-mono text-zinc-500 uppercase mb-1">Range Used</div>
               <div className="text-sm font-mono font-bold text-zinc-200">
-                {(data.range_utilization * 100).toFixed(0)}%
+                {data.range_utilization === null ? '—' : `${(data.range_utilization * 100).toFixed(0)}%`}
               </div>
               <div className="text-[9px] font-mono text-zinc-600">
-                {data.actual_range.toFixed(2)} / {(data.em_1d * 2).toFixed(2)}
+                {data.actual_range === null || data.em_1d === null ? 'No current-session bar' : `${data.actual_range.toFixed(3)} / ${(data.em_1d * 2).toFixed(2)}`}
               </div>
             </div>
           </div>
@@ -317,12 +326,13 @@ export default function ExpectedMove({ ticker }: Props) {
 
           {/* ── Price Reference ────────────────────── */}
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-[9px] font-mono text-zinc-600">
-            <span>Prev Close: <span className="text-zinc-400">${data.prev_close.toFixed(2)}</span></span>
+            <span>Prev Close: <span className="text-zinc-400">{data.prev_close === null ? '—' : `$${data.prev_close.toFixed(2)}${data.previous_close_date ? ` · ${data.previous_close_date}` : ''}`}</span></span>
             <span>Spot: <span className="text-zinc-300">${data.spot.toFixed(2)}</span></span>
-            <span>High: <span className="text-emerald-400/60">${data.day_high.toFixed(2)}</span></span>
-            <span>Low: <span className="text-red-400/60">${data.day_low.toFixed(2)}</span></span>
-            <span>Range: <span className="text-zinc-400">${data.actual_range.toFixed(2)} ({data.actual_range_pct.toFixed(2)}%)</span></span>
+            <span>High: <span className="text-emerald-400/60">{data.day_high === null ? '—' : `$${data.day_high.toFixed(3)}`}</span></span>
+            <span>Low: <span className="text-red-400/60">{data.day_low === null ? '—' : `$${data.day_low.toFixed(3)}`}</span></span>
+            <span>Range: <span className="text-zinc-400">{data.actual_range === null || data.actual_range_pct === null ? '—' : `$${data.actual_range.toFixed(3)} (${data.actual_range_pct.toFixed(2)}%)`}</span></span>
           </div>
+          <p className="text-[10px] leading-5 text-zinc-500">{data.iv_basis} {data.price_basis} These modeled bands are not calibrated probabilities or reversal signals.</p>
         </div>
       )}
     </div>

@@ -23,18 +23,24 @@ Cara run:
 
 import time
 import math
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
+from typing import Literal
+from collections import OrderedDict
 
 import yfinance as yf
 from fastapi import FastAPI, Query, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
  
 from Greeks import OptionsInventoryEngine, bsm_greeks, RISK_FREE_RATE, _find_gamma_flip
 from greeks_db import greeks_db, ACTIVE_FEED
 from greeks_chart_data import chart_payload
 from greeks_levels import scoped_levels, inventory_rows, expiry_pain
-from alpaca_options import provider_status, OptionsDataError
+from options_map import archive as options_map_archive, model_capture, validate_scope, VERSION as OPTIONS_MAP_VERSION
+from alpaca_options import provider_status, OptionsDataError, timestamp as alpaca_timestamp
+from vanna_lab import vanna_scenario, iv_watch
+from hedge_flow import hedge_flow_scenario, hedge_flow_live
 
 # ═══════════════════════════════════════════════
 # APP INIT
@@ -65,6 +71,8 @@ app.add_middleware(
 import threading
 from options_workspace import router as contract_workspace_router
 app.include_router(contract_workspace_router)
+from alpaca_history import router as alpaca_history_router
+app.include_router(alpaca_history_router)
 from marketdata_history import router as marketdata_history_router
 app.include_router(marketdata_history_router)
 
@@ -76,6 +84,10 @@ CACHE_TTL  = 180  # detik — 3 menit (options OI tidak berubah per detik)
 _locks: dict[str, threading.Lock] = {}
 _cache_guard = threading.Lock()
 _refresh_errors: dict[str, str] = {}
+# ponytail: 16 in-memory monitoring references; reset after eviction/restart.
+# Use a persistent capture store only if multi-worker monitoring is needed.
+_hedge_references = OrderedDict()
+_hedge_reference_lock = threading.Lock()
 
 
 def _compute_snapshot(ticker: str, requested_at: float) -> dict:
@@ -208,6 +220,9 @@ def health():
             "/api/greeks/signals",
             "/api/greeks/maxpain",
             "/api/greeks/vanna-charm",
+            "/api/greeks/vanna-lab",
+            "/api/greeks/vanna-lab/iv-watch",
+            "/api/greeks/hedge-flow",
             "/api/greeks/history",
             "/api/greeks/gex/timeseries",
             "/api/greeks/signals/log",
@@ -460,6 +475,32 @@ def get_signals(
     }
 
 
+@app.post("/api/greeks/options-map/capture")
+def capture_options_map(ticker: str = Query(default="SPY", pattern=r"^[A-Za-z][A-Za-z0-9.-]{0,19}$"), scope: str = Query(default="all", max_length=10)):
+    try:
+        validate_scope(scope)
+        capture = model_capture(_get_snapshot(ticker.upper()), scope)
+        try:
+            capture['archived_new'] = options_map_archive.save(capture)
+        except Exception:
+            capture['archive_warning'] = 'Levels available, but this capture could not be archived.'
+        return capture
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@app.get("/api/greeks/options-map/history")
+def options_map_history(ticker: str = Query(default="SPY", pattern=r"^[A-Za-z][A-Za-z0-9.-]{0,19}$"), scope: str = Query(default="all", max_length=10), days: int = Query(default=5, ge=1, le=180), limit: int = Query(default=240, ge=1, le=500), before: Optional[float] = Query(default=None, gt=0)):
+    config = provider_status()
+    source = f"alpaca:{config['feed']}:{config.get('stock_feed', 'unknown')}:{OPTIONS_MAP_VERSION}"
+    try:
+        rows = options_map_archive.history(ticker.upper(), source, scope, days, limit, before)
+        return {'ticker': ticker.upper(), 'scope': scope, 'source': source, 'captures': rows, 'limit': limit,
+                'basis': 'Observed model captures only. Capture and archive receipt must precede replay cutoff. No backfill or interpolation; gaps remain missing.'}
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
 @app.get("/api/greeks/levels")
 def get_scoped_levels(ticker: str = Query(default="SPY"), expiries: Optional[str] = Query(default=None, max_length=1000), snapshot: Optional[str] = Query(default=None)):
     snap = _get_snapshot(ticker.upper())
@@ -505,6 +546,97 @@ def get_maxpain(
 
 
 # ── 8. VANNA & CHARM DETAIL ──────────────────────────────
+
+@app.get("/api/greeks/vanna-lab")
+def get_vanna_lab(
+    ticker: str = Query(default="SPY"),
+    expiry: str = Query(default="all"),
+    shock_pp: float = Query(default=-2, ge=-20, le=20),
+    profile: str = Query(default="short_puts"),
+    participation: float = Query(default=.25, gt=0, le=1),
+    snapshot: Optional[str] = Query(default=None),
+):
+    snap = _get_snapshot(ticker.upper())
+    if snapshot and snap['timestamp'] != snapshot:
+        raise HTTPException(409, detail='Greeks snapshot changed. Refresh the vanna analysis.')
+    try:
+        return vanna_scenario(snap, expiry, shock_pp, profile, participation)
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from None
+
+
+@app.get("/api/greeks/hedge-flow")
+def get_hedge_flow(
+    ticker: str = Query(default="SPY"),
+    expiry: str = Query(default="all"),
+    spot_move_pct: float = Query(default=1, ge=-20, le=20),
+    iv_change_pp: float = Query(default=-4, ge=-20, le=20),
+    hours: float = Query(default=6, ge=0, le=24),
+    profile: str = Query(default="short_both"),
+    participation: float = Query(default=.25, gt=0, le=1),
+    liquidity_shares: Optional[float] = Query(default=None, gt=0),
+    snapshot: Optional[str] = Query(default=None),
+):
+    snap = _get_snapshot(ticker.upper())
+    if snapshot and snap['timestamp'] != snapshot:
+        raise HTTPException(409, detail='Greeks snapshot changed. Refresh the hedge-flow scenario.')
+    try:
+        return hedge_flow_scenario(snap, expiry, spot_move_pct, iv_change_pp, hours,
+                                   profile, participation, liquidity_shares)
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from None
+
+
+class HedgeFlowScenarioRequest(BaseModel):
+    ticker: str = 'SPY'
+    snapshot: Optional[str] = None
+    expiry: str = 'all'
+    spot_move_pct: float = Field(default=1, ge=-20, le=20)
+    iv_change_pp: float = Field(default=-4, ge=-20, le=20)
+    hours: float = Field(default=6, ge=0, le=24)
+    profile: str = 'short_both'
+    participation: float = Field(default=.25, gt=0, le=1)
+    liquidity_shares: Optional[float] = Field(default=None, gt=0)
+    iv_overrides: dict[str, float] = Field(default_factory=dict)
+    mode: Literal['scenario', 'live'] = 'scenario'
+    reference: Optional[str] = Field(default=None, max_length=64)
+
+
+@app.post("/api/greeks/hedge-flow")
+def post_hedge_flow(request: HedgeFlowScenarioRequest):
+    snap = _get_snapshot(request.ticker.upper())
+    if request.snapshot and snap['timestamp'] != request.snapshot:
+        raise HTTPException(409, detail='Greeks snapshot changed. Refresh the hedge-flow scenario.')
+    try:
+        if request.mode == 'live':
+            key = (snap['ticker'], request.reference or snap['timestamp'])
+            with _hedge_reference_lock:
+                baseline = _hedge_references.get(key) if request.reference else snap
+                if baseline is None:
+                    raise HTTPException(409, detail='Monitoring reference expired or API restarted. Reset the reference.')
+                result = hedge_flow_live(baseline, snap, request.expiry, request.profile,
+                                         request.participation, request.liquidity_shares)
+                _hedge_references[key] = baseline
+                _hedge_references.move_to_end(key)
+                while len(_hedge_references) > 16:
+                    _hedge_references.popitem(last=False)
+            return result
+        return hedge_flow_scenario(
+            snap, request.expiry, request.spot_move_pct, request.iv_change_pp,
+            request.hours, request.profile, request.participation,
+            request.liquidity_shares, request.iv_overrides,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from None
+
+
+@app.get("/api/greeks/vanna-lab/iv-watch")
+def get_vanna_iv_watch(symbol: str = Query(...)):
+    try:
+        return iv_watch(symbol)
+    except OptionsDataError as exc:
+        raise HTTPException(exc.status, detail=str(exc)) from None
+
 
 @app.get("/api/greeks/vanna-charm")
 def get_vanna_charm(
@@ -945,7 +1077,7 @@ def get_expected_move(
     Expected Move — menghitung range pergerakan harga yang "diizinkan"
     oleh options market berdasarkan implied volatility.
 
-    Formula:  EM = Spot × (IV/100) × √(DTE/252)   [trading days]
+    Formula:  EM = Spot × IV × √(calendar days / 365)
 
     Returns:
       - Standard period EMs (1D, 1W, 2W, 1M, 1Q)
@@ -956,26 +1088,18 @@ def get_expected_move(
     snap = _get_snapshot(ticker.upper(), force=force)
     spot = snap["spot"]
 
-    # ── 1. Get previous close + high/low for actual move ──
-    prev_close = spot
-    day_high = spot
-    day_low = spot
-    try:
-        hist = yf.download(ticker.upper(), period="5d", interval="1d",
-                           progress=False, auto_adjust=True)
-        if hasattr(hist.columns, 'levels'):
-            hist.columns = hist.columns.get_level_values(0)
-        if len(hist) >= 2:
-            prev_close = float(hist["Close"].iloc[-2])
-            day_high = float(hist["High"].iloc[-1])
-            day_low = float(hist["Low"].iloc[-1])
-    except Exception:
-        pass
-
-    actual_move = spot - prev_close
-    actual_move_pct = (actual_move / prev_close) * 100 if prev_close else 0
-    actual_range = day_high - day_low
-    actual_range_pct = (actual_range / prev_close) * 100 if prev_close else 0
+    # Use the dated previous close from the same Alpaca stock feed. A missing
+    # comparison must remain unavailable rather than a fabricated zero move.
+    provenance = snap.get('provenance') or {}
+    prev_close = provenance.get('previous_close')
+    prev_close = float(prev_close) if isinstance(prev_close, (int, float)) and math.isfinite(prev_close) and prev_close > 0 else None
+    day_high, day_low = provenance.get('session_high'), provenance.get('session_low')
+    if not all(isinstance(v, (int, float)) and math.isfinite(v) and v > 0 for v in (day_high, day_low)) or day_high < day_low:
+        day_high = day_low = None
+    actual_move = spot - prev_close if prev_close is not None else None
+    actual_move_pct = actual_move / prev_close * 100 if actual_move is not None else None
+    actual_range = day_high - day_low if day_high is not None else None
+    actual_range_pct = actual_range / prev_close * 100 if actual_range is not None and prev_close is not None else None
 
     # ── 2. Extract ATM IV per expiry bucket ───────────────
     # We need annualized IV. Strike IV in the snapshot is already annualized (decimal).
@@ -986,6 +1110,10 @@ def get_expected_move(
         "0": "0DTE", "1": "1DTE", "7": "1W", "14": "2W", "30": "1M"
     }
 
+    newest_quote = alpaca_timestamp(provenance.get('quote_newest'))
+    spot_observed = alpaca_timestamp(provenance.get('spot_timestamp'))
+    quote_spot_gap_minutes = round(abs((spot_observed - newest_quote).total_seconds()) / 60, 1) if spot_observed and newest_quote else None
+    quote_age_minutes = round(max(0, (datetime.now(timezone.utc) - newest_quote).total_seconds()) / 60, 1) if newest_quote else None
     for bucket_key, inv in snap.get("by_expiry", {}).items():
         strikes = inv.get("strikes", [])
         if not strikes:
@@ -993,25 +1121,34 @@ def get_expected_move(
 
         dte_bucket = inv.get("dte_bucket", int(bucket_key))
 
-        # Find ATM strike (closest to spot, prefer calls for IV)
+        # Keep only near-ATM quotes with usable bid/ask and matching option
+        # capture time. The IV surface has its own optional Raw comparison.
+        def usable_quote(s):
+            iv, bid, ask, strike = (s.get(k) for k in ('iv', 'quote_bid', 'quote_ask', 'strike'))
+            if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in (iv, bid, ask, strike)):
+                return False
+            if not (.01 <= iv <= 5 and bid > 0 and ask >= bid and abs(strike / spot - 1) <= .02):
+                return False
+            quote_at = alpaca_timestamp(s.get('quote_timestamp'))
+            return newest_quote is not None and quote_at is not None and 0 <= (newest_quote - quote_at).total_seconds() <= 1800 and (ask - bid) / ((ask + bid) / 2) <= .30
         atm_candidates = [
             s for s in strikes
-            if s.get("iv", 0) > 0.01 and s.get("option_type") == "call"
+            if usable_quote(s) and s.get("option_type") == "call"
         ]
         if not atm_candidates:
-            atm_candidates = [s for s in strikes if s.get("iv", 0) > 0.01]
+            atm_candidates = [s for s in strikes if usable_quote(s)]
         if not atm_candidates:
             continue
 
-        atm = min(atm_candidates, key=lambda s: abs(s["strike"] - spot))
+        atm = min(atm_candidates, key=lambda s: (abs(s["strike"] - spot), s.get('dte', 999)))
         iv_ann = atm["iv"]  # annualized IV (decimal, e.g. 0.18 = 18%)
-        actual_dte = atm.get("dte", dte_bucket) or max(dte_bucket, 1)
+        actual_dte = atm.get("dte", dte_bucket)
+        actual_dte = max(float(actual_dte), .5) if isinstance(actual_dte, (int, float)) else max(float(dte_bucket), .5)
 
         if iv_ann <= 0.01:
             continue
 
-        # EM formula: spot × IV × √(DTE/252)
-        em_1s = spot * iv_ann * (actual_dte / 252) ** 0.5
+        em_1s = spot * iv_ann * (actual_dte / 365) ** 0.5
         em_2s = em_1s * 2
 
         label = DTE_LABELS.get(bucket_key, f"{dte_bucket}DTE")
@@ -1036,7 +1173,7 @@ def get_expected_move(
 
     # ── 3. Determine best annualized IV ───────────────────
     # Use shortest-term expiry IV as best proxy, or weighted blend
-    annualized_iv = 0.0
+    annualized_iv = None
     if atm_ivs:
         # Weight by inverse DTE (short-term IV gets more weight)
         weights = [1.0 / max(d, 0.5) for d, _ in atm_ivs]
@@ -1045,15 +1182,15 @@ def get_expected_move(
 
     # ── 4. Standard period expected moves ─────────────────
     standard_periods = []
-    for label, trading_days in [
-        ("1 Day", 1), ("1 Week", 5), ("2 Weeks", 10),
-        ("1 Month", 21), ("1 Quarter", 63),
+    for label, calendar_days in [
+        ("1 Day", 1), ("1 Week", 7), ("2 Weeks", 14),
+        ("1 Month", 30), ("1 Quarter", 90),
     ]:
-        if annualized_iv > 0:
-            em = spot * annualized_iv * (trading_days / 252) ** 0.5
+        if annualized_iv is not None:
+            em = spot * annualized_iv * (calendar_days / 365) ** 0.5
             standard_periods.append({
                 "label":        label,
-                "trading_days": trading_days,
+                "calendar_days": calendar_days,
                 "iv_used":      round(annualized_iv * 100, 2),
                 "em_1sigma":    round(em, 2),
                 "em_2sigma":    round(em * 2, 2),
@@ -1067,43 +1204,51 @@ def get_expected_move(
 
     # ── 5. Overextension analysis ─────────────────────────
     # Compare actual move vs 1D expected move
-    overextension = 0.0
-    overextension_regime = "WITHIN_RANGE"
-    em_1d = 0.0
+    overextension = None
+    overextension_regime = None
+    em_1d = None
     if standard_periods:
         em_1d = standard_periods[0]["em_1sigma"]
-        if em_1d > 0:
+        if em_1d > 0 and actual_move is not None:
             overextension = abs(actual_move) / em_1d
             if overextension >= 2.0:
-                overextension_regime = "EXTREME"      # >2σ, mean reversion likely
+                overextension_regime = "EXTREME"
             elif overextension >= 1.5:
-                overextension_regime = "EXTENDED"      # 1.5-2σ, stretched
+                overextension_regime = "EXTENDED"
             elif overextension >= 1.0:
-                overextension_regime = "AT_BOUNDARY"   # at 1σ boundary
+                overextension_regime = "AT_BOUNDARY"
             else:
-                overextension_regime = "WITHIN_RANGE"  # inside expected
+                overextension_regime = "WITHIN_RANGE"
 
     # Range analysis (high-low vs EM)
-    range_utilization = 0.0
-    if em_1d > 0:
+    range_utilization = None
+    if em_1d is not None and em_1d > 0 and actual_range is not None:
         range_utilization = actual_range / (em_1d * 2)  # vs full 2σ range
 
     return {
         "timestamp":            snap["timestamp"],
         "ticker":               snap["ticker"],
         "spot":                 spot,
-        "prev_close":           round(prev_close, 2),
-        "day_high":             round(day_high, 2),
-        "day_low":              round(day_low, 2),
-        "actual_move":          round(actual_move, 2),
-        "actual_move_pct":      round(actual_move_pct, 3),
-        "actual_range":         round(actual_range, 2),
-        "actual_range_pct":     round(actual_range_pct, 3),
-        "annualized_iv":        round(annualized_iv * 100, 2),
-        "em_1d":                round(em_1d, 2),
-        "overextension":        round(overextension, 3),
+        "prev_close":           round(prev_close, 2) if prev_close is not None else None,
+        "previous_close_date": provenance.get('previous_close_date'),
+        "day_high":             round(day_high, 3) if day_high is not None else None,
+        "day_low":              round(day_low, 3) if day_low is not None else None,
+        "actual_move":          round(actual_move, 2) if actual_move is not None else None,
+        "actual_move_pct":      round(actual_move_pct, 3) if actual_move_pct is not None else None,
+        "actual_range":         round(actual_range, 3) if actual_range is not None else None,
+        "actual_range_pct":     round(actual_range_pct, 3) if actual_range_pct is not None else None,
+        "price_basis":          'Alpaca '+str(provenance.get('stock_feed','unknown'))+' spot and dated previous daily close; daily range only when current session bar exists.',
+        "iv_basis":             'Near-ATM Alpaca IV with spread <=30% of mid and option quote lag <=30m; calendar-day sqrt(T/365), 0DTE uses 0.5-day floor.',
+        "quote_newest":         provenance.get('quote_newest'),
+        "spot_timestamp":       provenance.get('spot_timestamp'),
+        "quote_spot_gap_minutes": quote_spot_gap_minutes,
+        "quote_age_minutes":    quote_age_minutes,
+        "cache_stale":         bool((snap.get('cache') or {}).get('stale')),
+        "annualized_iv":        round(annualized_iv * 100, 2) if annualized_iv is not None else None,
+        "em_1d":                round(em_1d, 2) if em_1d is not None else None,
+        "overextension":        round(overextension, 3) if overextension is not None else None,
         "overextension_regime": overextension_regime,
-        "range_utilization":    round(range_utilization, 3),
+        "range_utilization":    round(range_utilization, 3) if range_utilization is not None else None,
         "standard_periods":     standard_periods,
         "by_expiry":            by_expiry_em,
     }

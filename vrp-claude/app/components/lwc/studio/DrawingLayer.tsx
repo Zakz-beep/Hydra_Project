@@ -152,7 +152,7 @@ export default function DrawingLayer(p: Props) {
       hit=<line x1={a.x} y1={a.y} x2={end.x} y2={end.y}/>;
     }
     const interactive=!readOnly&&!preview;
-    return <g key={d.id} data-drawing-id={d.id} data-selected={selected===d.id} opacity={d.opacity ?? 1} stroke={d.color} strokeWidth={d.lineWidth || 2} style={{pointerEvents:'none'}}>
+    return <g key={d.id} data-drawing-id={d.id} data-drawing-type={d.type} data-selected={selected===d.id} opacity={d.opacity ?? 1} stroke={d.color} strokeWidth={d.lineWidth || 2} style={{pointerEvents:'none'}}>
       <g strokeDasharray={d.lineStyle==='dashed'?'8 5':d.lineStyle==='dotted'?'2 4':undefined}>{shape}</g>
       {interactive&&<g className="cs-drawing-hit" stroke="transparent" strokeWidth={14} style={{pointerEvents:'all',cursor:p.tool==='eraser'?'crosshair':d.locked?'pointer':'move',touchAction:'none'}} onPointerDown={e=>down(e,d)} onDoubleClick={()=>{if(d.type==='text'&&!d.locked)setNote(d)}}>{hit}</g>}
       {selected===d.id&&!d.locked&&!readOnly&&handles.map((q,i)=><circle key={i} data-handle={i} cx={q.x} cy={q.y} r={5} strokeWidth={2} fill="var(--cs-canvas,#131722)" style={{pointerEvents:'all',cursor:'crosshair',touchAction:'none'}} onPointerDown={e=>down(e,d,i)}/>)}

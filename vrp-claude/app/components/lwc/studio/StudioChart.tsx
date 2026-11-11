@@ -7,14 +7,16 @@ import { resolvePlotStyle, plotColor } from '../../../lib/chart-studio/plotStyle
 import { ChartAppearance } from '../../../lib/chart-studio/appearance';
 import { VolumeProfile } from '../../../lib/chart-studio/orderflow';
 import { VolumeProfilePrimitive } from '../../../lib/chart-studio/volumeProfilePrimitive';
+import type { LevelLine } from '../../../lib/chart-studio/optionsMap';
 
-export interface ChartHandle { fit: () => void; image: () => Promise<string | undefined>; reset: () => void; view: () => { from: number; to: number } | undefined; getCanvas?: () => HTMLCanvasElement | null; getSvg?: () => SVGSVGElement | null; }
+export interface ChartHandle { fit: () => void; range: (duration: number) => void; image: () => Promise<string | undefined>; reset: () => void; view: () => { from: number; to: number } | undefined; getCanvas?: () => HTMLCanvasElement | null; getSvg?: () => SVGSVGElement | null; }
 interface Props {
-  appearance: ChartAppearance; intervalSeconds: number; stayInDrawing: boolean; bars: Bar[]; instrumentKey: string; light: boolean; chartType: string; logScale: boolean;
+  appearance: ChartAppearance; intervalSeconds: number; stayInDrawing: boolean; bars: Bar[]; instrumentKey: string; light: boolean; chartType: string; logScale: boolean; desktop?: boolean;
   studies: Study[]; results: Record<string, StudyResult>; drawings: Drawing[]; tool: Tool; color: string; magnet: boolean;
   onDrawings: (d: Drawing[]) => void; onTool: (t: Tool) => void; onCrosshair: (b: Bar | null) => void;
   viewport?: { key: string; from: number; to: number };
   profile?: VolumeProfile | null; onVisibleRange?: (range: { from: number; to: number } | null) => void;
+  levels?: LevelLine[];
 }
 const timestamp = (n: number) => n as UTCTimestamp;
 export default forwardRef<ChartHandle, Props>(function StudioChart(p, ref) {
@@ -27,6 +29,7 @@ export default forwardRef<ChartHandle, Props>(function StudioChart(p, ref) {
   const visibleRangeCallback = useRef(p.onVisibleRange); visibleRangeCallback.current = p.onVisibleRange;
   useImperativeHandle(ref, () => ({
     fit: () => chart.current?.timeScale().fitContent(),
+    range: duration => { const bars = allBars.current; const to = bars.at(-1)?.time; if (to == null) return; const from = bars.find(bar => bar.time >= to - duration)?.time ?? bars[0]?.time; if (from != null && from < to) chart.current?.timeScale().setVisibleRange({ from: timestamp(from), to: timestamp(to) }); },
     reset: () => { chart.current?.priceScale('right').applyOptions({ autoScale: true }); chart.current?.timeScale().fitContent(); },
     view: () => { const range = chart.current?.timeScale().getVisibleRange(); return range ? { from: Number(range.from), to: Number(range.to) } : undefined; },
     getCanvas: () => chart.current?.takeScreenshot() || null,
@@ -48,7 +51,7 @@ export default forwardRef<ChartHandle, Props>(function StudioChart(p, ref) {
       layout: { background: { type: ColorType.Solid, color: p.light ? '#f6f8fa' : '#0c1119' }, textColor: p.light ? '#526079' : '#8999b1', fontSize: 11, fontFamily: 'ui-monospace, SFMono-Regular, monospace', attributionLogo: true, panes: { separatorColor: p.light ? '#dfe5ed' : '#1f2a3a', separatorHoverColor: '#3f756e', enableResize: true } },
       grid: { vertLines: { color: p.light ? '#edf0f4' : '#151e2b' }, horzLines: { color: p.light ? '#edf0f4' : '#151e2b' } },
       rightPriceScale: { borderVisible: false, minimumWidth: 72 },
-      timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: 12, barSpacing: 8, minBarSpacing: 2, rightBarStaysOnScroll: true },
+      timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: p.desktop ? 6 : 12, barSpacing: p.desktop ? 5 : 8, minBarSpacing: 2, rightBarStaysOnScroll: true },
       crosshair: { mode: 0, vertLine: { color: '#64748b', style: LineStyle.Dashed }, horzLine: { color: '#64748b', style: LineStyle.Dashed } },
     });
     chart.current = c;
@@ -90,13 +93,18 @@ export default forwardRef<ChartHandle, Props>(function StudioChart(p, ref) {
     else { series.setData(bars.map(value)); volume.current.setData(bars.map(vol)); }
     if (first.current && bars.length) {
       if (p.viewport?.key === p.instrumentKey && Number.isFinite(p.viewport.from) && Number.isFinite(p.viewport.to) && p.viewport.to > p.viewport.from) chart.current.timeScale().setVisibleRange({ from: timestamp(p.viewport.from), to: timestamp(p.viewport.to) });
-      else chart.current.timeScale().setVisibleLogicalRange({ from: Math.max(0, bars.length - 160), to: bars.length + 12 });
+      else chart.current.timeScale().setVisibleLogicalRange({ from: Math.max(0, bars.length - 160), to: bars.length + (p.desktop ? 6 : 12) });
       first.current = false;
     }
     previous.current = bars;
   }, [p.bars, p.chartType, revision, p.instrumentKey]);
   useEffect(() => { chart.current?.priceScale('right').applyOptions({ mode: p.logScale ? 1 : 0 }); }, [p.logScale, revision]);
   useEffect(() => { profilePrimitive.current?.setData(p.profile || null, p.light); }, [p.profile, p.light, revision]);
+  useEffect(() => {
+    const main = price.current; if (!main) return;
+    const lines = (p.levels || []).filter(l => Number.isFinite(l.price) && l.price > 0).map(l => main.createPriceLine({ ...l, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true }));
+    return () => { if (price.current === main) lines.forEach(line => main.removePriceLine(line)); };
+  }, [p.levels, p.instrumentKey, revision]);
   const studySeries = useRef(new Map<string, { series: ISeriesApi<SeriesType>; plot: Plot; studyId: string }>());
   const studyMarkers = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const styleSignature = JSON.stringify(p.studies.map(s => [s.id, s.styles]));

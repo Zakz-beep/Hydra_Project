@@ -1,4 +1,4 @@
-export type TerminalPage = 'vrp' | 'gp' | 'gex' | 'risk' | 'vol' | 'dcc' | 'cot' | 'disp' | 'hrp' | 'beta' | 'crypto' | 'onchain' | 'propfirm' | 'agent' | 'decision' | 'regime' | 'macro' | 'agent-center';
+export type TerminalPage = 'vrp' | 'gp' | 'gex' | 'risk' | 'vol' | 'dcc' | 'cot' | 'disp' | 'hrp' | 'beta' | 'crypto' | 'onchain' | 'propfirm' | 'agent' | 'decision' | 'regime' | 'macro' | 'agent-center' | 'insider';
 export interface CommandDefinition {
   code: string; page: TerminalPage; label: string; description: string;
   group: 'Markets' | 'Options & volatility' | 'Portfolio & risk' | 'Research';
@@ -7,10 +7,11 @@ export interface CommandDefinition {
   ticker: 'global' | 'local';
 }
 export const COMMAND_REGISTRY: CommandDefinition[] = [
+  { code: 'INS', page: 'insider', label: 'Insider Activity', description: 'SEC ownership filings, purchases, sales and source documents', group: 'Research', aliases: ['insider-activity'], ticker: 'global' },
   { code: 'AGT', page: 'agent-center', label: 'Agent Center', description: 'MCP connections, portable skills, research tasks, agent results and tool diagnostics', group: 'Research', aliases: ['mcp', 'integrations'], ticker: 'local' },
   { code: 'ECO', page: 'macro', label: 'Macro Research', description: 'USD high-impact economic calendar, release history, news and Bayesian forecasts', group: 'Research', aliases: ['economic', 'calendar'], ticker: 'local' },
   { code: 'VRP', page: 'vrp', label: 'VRP Engine', description: 'Implied vs realized volatility, HAR forecasts and signals', group: 'Options & volatility', aliases: [], ticker: 'global' },
-  { code: 'GP', page: 'gp', label: 'Chart Studio', description: 'Charts, Python indicators, drawings and order flow', group: 'Markets', aliases: ['lwc', 'chart', 'terminal'], ticker: 'global' },
+  { code: 'GP', page: 'gp', label: 'Supercharts', description: 'Chart Studio layouts, Python indicators, drawings and order flow', group: 'Markets', aliases: ['lwc', 'chart', 'terminal', 'supercharts', 'superchart'], ticker: 'global' },
   { code: 'GEX', page: 'gex', label: 'The Greeks', description: 'Gamma, vanna, charm, strike walls and options inventory', group: 'Options & volatility', aliases: ['greeks'], ticker: 'global' },
   { code: 'VOL', page: 'vol', label: 'Vol Engine', description: 'HAR models and volatility forecasts; run analysis on the page', group: 'Options & volatility', aliases: ['volatility'], ticker: 'global' },
   { code: 'RISK', page: 'risk', label: 'Risk Pipeline', description: 'Pre-trade gates, simulations and portfolio risk', group: 'Portfolio & risk', aliases: [], ticker: 'global' },

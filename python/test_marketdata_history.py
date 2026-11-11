@@ -225,6 +225,20 @@ class StorageApiTests(unittest.TestCase):
         r=self.client.post('/api/greeks/marketdata/imports',json=CFG,headers={'Origin':'https://unrelated.example'})
         self.assertEqual(r.status_code,403)
 
+    def test_analysis_prices_separate_from_next_session_backtest_and_missing_chain(self):
+        with history.database() as conn:
+            for day in (DAY,'2026-09-08'):
+                conn.execute('INSERT INTO prices VALUES(?,?,?,?)',('SPY',day,'price-capture',json.dumps(dict(o=100,h=103,l=99,c=101,v=None))))
+        result=self.client.post('/api/greeks/marketdata/analysis',json={**CFG,'end':DAY}).json()
+        self.assertEqual(result['days'],[])
+        self.assertEqual([b['date'] for b in result['price_bars']],[DAY])
+        self.assertEqual(result['price_bars'][0]['captured_at'],'price-capture')
+        self.assertIsNone(result['price_bars'][0]['v'])
+        session=result['session_calendar'][0]
+        self.assertEqual(session['previous_session'],'2026-09-03')
+        self.assertEqual(session['next_session'],'2026-09-08')
+        self.assertEqual(session['close_at'],int(CLOSE.timestamp()))
+
     def test_surface_scope_matches_replay_and_preserves_common_spot(self):
         rows=[quote('call',100,'2026-09-11',300),quote('put',95,'2026-09-11',500),
               quote('call',105,'2026-09-18',200),quote('put',100,'2026-09-18',400)]

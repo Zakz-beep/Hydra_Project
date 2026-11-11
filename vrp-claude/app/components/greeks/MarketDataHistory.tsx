@@ -5,6 +5,10 @@ import { Bar, CartesianGrid, ComposedChart, Legend, Line, ReferenceLine, Respons
 import { Download, History, Play, RefreshCw, Square } from 'lucide-react';
 import { downloadResearch, HistoricalDay, HistoryAnalysis, HistoryParameters, HistoryStatus, ImportJob, marketdata } from '../../lib/marketdataHistory';
 import HistoricalSurfaces from './HistoricalSurfaces';
+import HestonComparison from './HestonComparison';
+import HistoricalStrategyLab from './HistoricalStrategyLab';
+import BayesianHistoryLab from './BayesianHistoryLab';
+import HistoricalPriceWorkspace from './HistoricalPriceWorkspace';
 
 const field = 'mt-1 w-full min-w-0 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-2 text-xs text-zinc-100 focus:border-cyan-500 focus:outline-none';
 const button = 'inline-flex items-center justify-center gap-2 rounded-md border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40';
@@ -34,7 +38,8 @@ export default function MarketDataHistory({ticker, view}: {ticker:string;view:'H
   const mounted = useRef(true);
   const analysisAbort = useRef<AbortController | null>(null);
   const [metric, setMetric] = useState('gex');
-  const [replayView, setReplayView] = useState<'surfaces'|'contracts'>('surfaces');
+  const [bayesian, setBayesian] = useState(false);
+  const [replayView, setReplayView] = useState<'surfaces'|'heston'|'strategies'|'contracts'>('surfaces');
   useEffect(() => { mounted.current=true; return () => {mounted.current=false; analysisAbort.current?.abort();}; }, []);
   useEffect(() => {
     const controller = new AbortController();
@@ -52,11 +57,11 @@ export default function MarketDataHistory({ticker, view}: {ticker:string;view:'H
     return () => {clearTimeout(timer);controller.abort();};
   }, [job,ticker]);
   useEffect(() => {
-    setReplay(null);
+    setReplay(null);setReplayBusy(false);
     if (!selected || !result) return;
     const controller = new AbortController(); setReplayBusy(true);
     marketdata<HistoricalDay>('replay', {...result.parameters,start:selected,end:selected}, 'POST', controller.signal)
-      .then(setReplay).catch(e => {if (!controller.signal.aborted) setError(e.message);})
+      .then(day=>{if(!controller.signal.aborted)setReplay(day);}).catch(e => {if (!controller.signal.aborted) setError(e.message);})
       .finally(() => {if (!controller.signal.aborted) setReplayBusy(false);});
     return () => controller.abort();
   }, [selected,result]);
@@ -84,11 +89,14 @@ export default function MarketDataHistory({ticker, view}: {ticker:string;view:'H
   const numeric = (key: keyof HistoryParameters, label:string, min:number, max:number, scale=1, step=1) => <label className="text-xs text-zinc-400">{label}<input aria-label={label} type="number" min={min} max={max} step={step} className={field} value={Number(params[key])*scale} onChange={e => setParams({...params,[key]:Number(e.target.value)/scale})}/></label>;
   const chartDays = result ? [...result.days, ...result.gaps.map(g => ({date:g.date}))].sort((a,b)=>a.date.localeCompare(b.date)) : [];
   return <div className="min-w-0 space-y-4">
+    {view==='History'&&<div className="flex flex-wrap gap-2" role="group" aria-label="Historical research workspace"><button className={button} aria-pressed={!bayesian} onClick={()=>setBayesian(false)}>Historical replay & strategies</button><button className={`${button} ${bayesian?'border-cyan-700 bg-cyan-950/40 text-cyan-200':''}`} aria-pressed={bayesian} onClick={()=>setBayesian(true)}>Bayesian Pattern Lab</button></div>}
+    {view==='History'&&bayesian?<BayesianHistoryLab key={ticker} parameters={{...params,ticker}} archives={status?.dates||[]}/>:<>
     <section className={panel}>
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-        <div><div className="flex items-center gap-2 text-sm font-semibold text-zinc-100"><History size={16} className="text-cyan-400"/>Historical Greeks Lab <span className="rounded border border-cyan-900 px-2 py-0.5 text-[10px] font-normal text-cyan-400">MARKETDATA · EOD</span></div><p className="mt-1 text-xs text-zinc-400">Replay exposure historis, lalu uji respons sesi berikutnya.</p></div>
+        <div><div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-zinc-100"><History size={16} className="text-cyan-400"/>Market History <span className="rounded border border-cyan-900 px-2 py-0.5 text-[10px] font-normal text-cyan-400">PRICES × EOD GREEKS</span></div><p className="mt-1 text-xs text-zinc-400">Chart harga, timeline exposure EOD, dan replay chain per sesi.</p></div>
         <button className={button} disabled={busy} onClick={()=>action('status')}><RefreshCw size={12}/>{status ? status.configured ? 'Token configured' : 'Token belum diisi' : 'Memeriksa konfigurasi…'}</button>
       </div>
+      <details open={!result}><summary className="cursor-pointer text-xs text-zinc-300">Data & imports · {params.start} → {params.end} · {status?new Set(status.dates.map(d=>d.day)).size:'—'} tanggal chain tersimpan</summary><div className="mt-4">
       {status && !status.configured && <p className="mb-4 rounded-md border border-amber-900/60 bg-amber-950/20 p-3 text-xs leading-relaxed text-amber-200">Isi <code>MARKETDATA_API_TOKEN</code> di <code className="break-all">python/.env.marketdata</code>, lalu refresh konfigurasi. Token tetap di server. Arsip lokal tetap bisa dianalisis tanpa token.</p>}
       <div className="grid grid-cols-2 items-end gap-3 md:grid-cols-4 xl:grid-cols-6">
         <label className="text-xs text-zinc-400">Dari<input aria-label="History start date" className={field} type="date" value={params.start} onChange={e=>setParams({...params,start:e.target.value})}/></label>
@@ -111,28 +119,30 @@ export default function MarketDataHistory({ticker, view}: {ticker:string;view:'H
         </div><p className="mt-3 text-xs leading-relaxed text-zinc-500">IV & Greeks direkonstruksi dari midpoint bid/ask. r dan q adalah asumsi konstan, bukan data bunga historis. OI coverage dihitung dalam universe yang lolos filter identitas/expiry/minimum OI. Kontrak 0DTE yang sudah kedaluwarsa saat EOD dikeluarkan.</p>
       </details>
       {view==='Backtest' && <div className="mt-4 grid grid-cols-1 gap-3 border-t border-zinc-800 pt-3 sm:grid-cols-2"><label className="text-xs text-zinc-400">Aturan long / cash<select aria-label="Backtest rule" className={field} value={params.rule} onChange={e=>setParams({...params,rule:e.target.value as HistoryParameters['rule']})}><option value="positive_gex">Long saat GEX positif</option><option value="negative_gex">Long saat GEX negatif</option><option value="above_flip">Long saat spot di atas gamma flip</option></select></label>{numeric('cost_bps','Round-trip cost (bps)',0,100,1,.5)}</div>}
+      </div></details>
     </section>
     {error && <div role="alert" className="rounded-lg border border-red-900 p-3 text-sm text-red-300">{error}</div>}
     {dirty && <p role="status" className="text-xs text-amber-300">Parameter berubah. Hasil di bawah masih memakai parameter Run analysis terakhir.</p>}
     {!result && <div className={`${panel} py-12 text-center`}><History className="mx-auto mb-3 text-zinc-600" size={28}/><p className="text-sm text-zinc-300">Mulai dari arsip historis {ticker}</p><p className="mx-auto mt-2 max-w-lg text-xs leading-relaxed text-zinc-500">Pilih rentang tanggal, import data, kemudian Run analysis. History menampilkan chain EOD dan level per expiry. Backtest memakai sinyal penutupan untuk entry di pembukaan sesi berikutnya.</p></div>}
     {result && <>
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400"><span>{result.days.length}/{result.requested_sessions} sesi tersimpan · {result.gaps.length} gap · {result.parameters.start} → {result.parameters.end}</span><button className={button} onClick={()=>downloadResearch(result,`${ticker}-marketdata-research.json`)}><Download size={12}/>Export research JSON</button></div>
-      {!result.days.length ? <div className={`${panel} py-8 text-center text-sm text-zinc-400`}>Belum ada chain tersimpan untuk rentang dan scope expiry ini. Import data terlebih dahulu; {result.gaps.length} sesi yang kosong tidak dihitung sebagai exposure nol.</div> : view==='History' ? <>
-        <section className={panel}><div className="mb-4 flex flex-wrap items-center justify-between gap-3"><h3 className="text-sm text-zinc-200">Exposure timeline</h3><select aria-label="Historical exposure metric" className="rounded border border-zinc-700 bg-zinc-950 p-2 text-xs text-zinc-300" value={metric} onChange={e=>setMetric(e.target.value)}><option value="gex">GEX · USD / 1% move</option><option value="vanna_exposure">Vanna · delta units / unit IV</option><option value="charm_exposure">Charm · delta units / day</option></select></div><ResearchChart data={chartDays} lines={[{key:metric,color:'#22d3ee',name:metric==='gex'?'Net GEX':metric,bar:true}]}/></section>
-        <section className={panel}><h3 className="mb-3 text-sm text-zinc-200">Spot & historical levels</h3><ResearchChart data={chartDays} lines={[{key:'spot',name:'Spot',color:'#fafafa'},{key:'gamma_flip',name:'Gamma flip',color:'#22d3ee'},{key:'call_wall',name:'Call wall',color:'#4ade80'},{key:'put_wall',name:'Put wall',color:'#fb7185'}]}/></section>
+      {view==='History' ? <>
+        <HistoricalPriceWorkspace key={JSON.stringify(result.parameters)+result.days.map(d=>d.captured_at).join()+result.price_bars?.map(b=>b.captured_at).join()} analysis={result} onReplay={setSelected}/>
+        <section className={panel}><div className="mb-4 flex flex-wrap items-center justify-between gap-3"><h3 className="text-sm text-zinc-200">Exposure timeline · EOD / full analysis range</h3><select aria-label="Historical exposure metric" className="rounded border border-zinc-700 bg-zinc-950 p-2 text-xs text-zinc-300" value={metric} onChange={e=>setMetric(e.target.value)}><option value="gex">GEX · USD / 1% move</option><option value="vanna_exposure">Vanna · delta units / unit IV</option><option value="charm_exposure">Charm · delta units / day</option><option value="mean_iv">OI-weighted IV · decimal</option></select></div><ResearchChart data={chartDays} lines={[{key:metric,color:'#22d3ee',name:metric==='gex'?'Net GEX':metric,bar:metric!=='mean_iv'}]}/><p className="mt-2 text-[11px] text-zinc-500">Observasi EOD; interval harga intraday tidak menambah observasi Greeks.</p></section>
         <section className={panel}>
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap gap-1" role="group" aria-label="Historical replay view">{(['surfaces','contracts'] as const).map(v=><button key={v} aria-pressed={replayView===v} className={`${button} ${replayView===v?'border-cyan-800 bg-cyan-950/40 text-cyan-200':''}`} onClick={()=>setReplayView(v)}>{v==='surfaces'?'Historical Surfaces':'Contracts & data'}</button>)}</div>
+            <div className="flex flex-wrap gap-1" role="group" aria-label="Historical replay view">{(['surfaces','heston','strategies','contracts'] as const).map(v=><button key={v} aria-pressed={replayView===v} className={`${button} ${replayView===v?'border-cyan-800 bg-cyan-950/40 text-cyan-200':''}`} onClick={()=>setReplayView(v)}>{v==='surfaces'?'Historical Surfaces':v==='heston'?'BSM vs Heston':v==='strategies'?'Options Strategy Lab':'Contracts & data'}</button>)}</div>
             <div className="flex items-center gap-1">
               <button aria-label="Previous historical session" className={button} disabled={result.days.findIndex(d=>d.date===selected)<=0} onClick={()=>setSelected(result.days[result.days.findIndex(d=>d.date===selected)-1].date)}>←</button>
               <select aria-label="Replay date" className="min-w-0 rounded border border-zinc-700 bg-zinc-950 p-2 text-xs text-zinc-100" value={selected} onChange={e=>setSelected(e.target.value)}><option value="" disabled>Pilih tanggal</option>{result.days.map(d=><option key={d.date}>{d.date}</option>)}</select>
               <button aria-label="Next historical session" className={button} disabled={result.days.findIndex(d=>d.date===selected)>=result.days.length-1} onClick={()=>setSelected(result.days[result.days.findIndex(d=>d.date===selected)+1].date)}>→</button>
             </div>
           </div>
-          {replayBusy?<p role="status" className="text-xs text-zinc-400">Rekonstruksi chain…</p>:replay?(replayView==='surfaces'?<HistoricalSurfaces day={replay} parameters={result.parameters}/>:<Replay day={replay}/>):<p className="text-xs text-zinc-500">Belum ada tanggal yang dapat direplay.</p>}
+          {replayBusy?<p role="status" className="text-xs text-zinc-400">Rekonstruksi chain…</p>:replay?(replayView==='surfaces'?<HistoricalSurfaces day={replay} parameters={result.parameters}/>:replayView==='heston'?<HestonComparison day={replay} parameters={result.parameters}/>:replayView==='strategies'?<HistoricalStrategyLab key={replay.date+replay.captured_at} day={replay} parameters={result.parameters} archiveDates={status?.dates.map(d=>d.day)||[]}/>:<Replay day={replay}/>):<p className="text-xs text-zinc-500">Belum ada tanggal yang dapat direplay.</p>}
         </section>
       </> : <BacktestResult result={result}/>}
       <details className={panel}><summary className="cursor-pointer text-xs text-zinc-300">Metodologi, gaps & reproducibility</summary><ul className="mt-3 list-disc space-y-2 pl-4 text-xs leading-relaxed text-zinc-400">{result.methodology.map(m=><li key={m}>{m}</li>)}</ul><p className="mt-3 break-all font-mono text-[11px] text-zinc-500">Model: {result.model_version} · Missing sessions: {result.gaps.map(g=>g.date).join(', ')||'none'}</p></details>
+    </>}
     </>}
   </div>;
 }
@@ -140,7 +150,7 @@ export default function MarketDataHistory({ticker, view}: {ticker:string;view:'H
 function ResearchChart({data,lines}:{data:object[];lines:{key:string;name:string;color:string;bar?:boolean}[]}) {
   const bars=lines.some(l=>l.bar);
   const equity=lines.some(l=>l.key==='equity');
-  return <div className="h-64 min-w-0"><ResponsiveContainer width="100%" height="100%"><ComposedChart data={data} margin={{left:0,right:8,top:8,bottom:0}}><CartesianGrid stroke="#27272a" vertical={false}/><XAxis dataKey="date" tick={{fill:'#a1a1aa',fontSize:10}} minTickGap={35}/><YAxis tickFormatter={equity ? (v:number)=>v.toFixed(3) : compact} tick={{fill:'#a1a1aa',fontSize:10}} width={60} domain={bars ? [(v:number)=>Math.min(0,v),(v:number)=>Math.max(0,v)] : ['auto','auto']}/><Tooltip contentStyle={{background:'#09090b',border:'1px solid #3f3f46',fontSize:11}} formatter={(v:number)=>fmt(v,4)}/><Legend wrapperStyle={{fontSize:11}}/>{bars && <ReferenceLine y={0} stroke="#52525b"/>}{lines.map(l=>l.bar?<Bar key={l.key} dataKey={l.key} name={l.name} fill={l.color} isAnimationActive={false}/>:<Line key={l.key} dataKey={l.key} name={l.name} stroke={l.color} type="linear" strokeWidth={1.7} dot={data.length<3} connectNulls={false} isAnimationActive={false}/>)}</ComposedChart></ResponsiveContainer></div>;
+  return <div className="h-64 min-w-0 overflow-hidden"><ResponsiveContainer width="100%" height="100%"><ComposedChart data={data} margin={{left:0,right:8,top:8,bottom:0}}><CartesianGrid stroke="#27272a" vertical={false}/><XAxis dataKey="date" tick={{fill:'#a1a1aa',fontSize:10}} minTickGap={35}/><YAxis tickFormatter={equity ? (v:number)=>v.toFixed(3) : compact} tick={{fill:'#a1a1aa',fontSize:10}} width={60} domain={bars ? [(v:number)=>Math.min(0,v),(v:number)=>Math.max(0,v)] : ['auto','auto']}/><Tooltip contentStyle={{background:'#09090b',border:'1px solid #3f3f46',fontSize:11}} formatter={(v:number)=>fmt(v,4)}/><Legend wrapperStyle={{fontSize:11}}/>{bars && <ReferenceLine y={0} stroke="#52525b"/>}{lines.map(l=>l.bar?<Bar key={l.key} dataKey={l.key} name={l.name} fill={l.color} isAnimationActive={false}/>:<Line key={l.key} dataKey={l.key} name={l.name} stroke={l.color} type="linear" strokeWidth={1.7} dot={data.length<3} connectNulls={false} isAnimationActive={false}/>)}</ComposedChart></ResponsiveContainer></div>;
 }
 
 function Stat({label,value}:{label:string;value:string}) {return <div className="rounded-lg border border-zinc-800 bg-zinc-900/40 p-3"><p className="text-[10px] uppercase tracking-wider text-zinc-500">{label}</p><p className="mt-1 font-mono text-lg text-zinc-100">{value}</p></div>;}

@@ -3,6 +3,22 @@ require.extensions['.ts']=(m,f)=>m._compile(ts.transpileModule(fs.readFileSync(f
 const {COMMAND_REGISTRY,parseCommand,findCommand,normalizeTicker,formatCommand,stateFromUrl,commandUrl,searchCommands}=require('../app/lib/terminal/commands.ts');
 const current={page:'vrp',ticker:'SPY'};
 
+test('Supercharts keeps GP ticker semantics and legacy chart aliases',()=>{
+ assert.equal(findCommand('GP').label,'Supercharts');
+ for(const alias of ['GP','supercharts','superchart','lwc','chart','terminal']){
+  assert.deepEqual(parseCommand(`NVDA ${alias}`,current).state,{page:'gp',ticker:'NVDA'});
+ }
+ assert.ok(searchCommands('supercharts').some(c=>c.code==='GP'));
+});
+
+test('INS uses the commanded ticker in either order',async()=>{
+ assert.deepEqual(parseCommand('AAPL INS',current).state,{page:'insider',ticker:'AAPL'});
+ assert.deepEqual(parseCommand('INS MSFT',current).state,{page:'insider',ticker:'MSFT'});
+ const rewrites=await require('../next.config.js').rewrites();
+ const {pathToRegexp}=require('next/dist/compiled/path-to-regexp');
+ assert.equal(pathToRegexp(rewrites.at(-1).source).test('/api/insider/status'),false);
+});
+
 test('AGT resolves Agent Center without a ticker and uses the local proxy',async()=>{
  assert.deepEqual(parseCommand('AGT',current).state,{page:'agent-center',ticker:'SPY'});
  assert.deepEqual(parseCommand('MCP',current).state,{page:'agent-center',ticker:'SPY'});

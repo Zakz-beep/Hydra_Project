@@ -19,17 +19,18 @@ class LauncherTests(unittest.TestCase):
         return SimpleNamespace(**result)
 
     def test_registry_is_unique_and_excludes_repl(self):
-        self.assertEqual(len(apis), 14)
-        self.assertEqual(len(set(NAMES)), 14)
-        self.assertEqual(len({row[2] for row in apis}), 14)
+        self.assertEqual(len(apis), 15)
+        self.assertEqual(len(set(NAMES)), 15)
+        self.assertEqual(len({row[2] for row in apis}), 15)
         service=build_services(self.args(only='agenthub',host='0.0.0.0'))[0]
         self.assertEqual(service.command[service.command.index('--host')+1],'127.0.0.1')
         self.assertEqual(apis[NAMES.index('macro')], ('.', 'macro_api:app', 8015))
+        self.assertEqual(apis[NAMES.index('insider')], ('.', 'insider_api:app', 8017))
         self.assertNotIn(8011, [row[2] for row in apis])
 
     def test_plan_uses_one_environment_for_all_apis(self):
         services = build_services(self.args())
-        self.assertEqual(len(services), 15)
+        self.assertEqual(len(services), 16)
         for service in services[:-1]:
             self.assertIn('--no-project', service.command)
             self.assertIn('--no-python-downloads', service.command)
@@ -41,6 +42,12 @@ class LauncherTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_services(self.args(only='not-a-server'))
         self.assertEqual([s.name for s in build_services(self.args(only='next', python='does-not-exist'))], ['next'])
+
+    def test_phone_mode_exposes_frontend_but_keeps_apis_local(self):
+        services = build_services(self.args(lan=True))
+        for service in services[:-1]:
+            self.assertEqual(service.command[service.command.index('--host')+1], '127.0.0.1')
+        self.assertEqual(services[-1].command[services[-1].command.index('-H')+1], '0.0.0.0')
 
     def test_port_probe_does_not_claim_readiness(self):
         with socket.socket() as sock:

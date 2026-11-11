@@ -34,9 +34,9 @@ const playOrderSound = () => {
 };
 
 const ChartStudio = dynamic(() => import('../studio/ChartWorkspace'), { ssr: false });
-export default function LightweightChartDashboard({ initialInstrument, onInstrumentChange }: { initialInstrument?: Instrument; onInstrumentChange?: (i: Instrument) => void }) {
+export default function LightweightChartDashboard({ initialInstrument, onInstrumentChange, storageKey, initialName, desktop = false }: { initialInstrument?: Instrument; onInstrumentChange?: (i: Instrument) => void; storageKey?: string; initialName?: string; desktop?: boolean }) {
   const [legacy, setLegacy] = useState(false);
-  return legacy ? <><button onClick={() => setLegacy(false)} className="mb-3 rounded border border-teal-500/30 px-4 py-2 text-xs text-teal-300">← Back to Chart Studio</button><LegacyLightweightChartDashboard /></> : <ChartStudio onLegacy={() => setLegacy(true)} initialInstrument={initialInstrument} onInstrumentChange={onInstrumentChange} />;
+  return legacy ? <><button onClick={() => setLegacy(false)} className="mb-3 rounded border border-teal-500/30 px-4 py-2 text-xs text-teal-300">← Back to Chart Studio</button><LegacyLightweightChartDashboard /></> : <ChartStudio desktop={desktop} onLegacy={() => setLegacy(true)} initialInstrument={initialInstrument} onInstrumentChange={onInstrumentChange} storageKey={storageKey} initialName={initialName} />;
 }
 
 function LegacyLightweightChartDashboard() {

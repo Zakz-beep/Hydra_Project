@@ -2,9 +2,72 @@
 // Historical adapters must provide DTE relative to their reference session.
 export interface VolatilitySurfaceInput {
   ticker: string; timestamp: string; spot: number; data_source: string;
+  provenance?: { provider?: string; feed?: string; quote_newest?: string; spot_timestamp?: string; oi_dates?: string[] };
   by_expiry?: Record<string, { strikes?: {
     strike: number; iv: number; oi: number; dte: number; expiry: string; option_type: string;
+    quote_bid?: number; quote_ask?: number; quote_timestamp?: string;
   }[] }>;
+}
+type SurfaceStrike = NonNullable<NonNullable<VolatilitySurfaceInput["by_expiry"]>[string]["strikes"]>[number];
+
+export type IvQualityMode = "screened" | "raw";
+export type IvQualityReport = {
+  input: VolatilitySurfaceInput; available: boolean; total: number; kept: number;
+  wideSpread: number; oldQuote: number; missingQuote: number; isolatedSpike: number;
+};
+
+// Screen only the IV visualization. Exposure, walls and archived histories keep
+// their original eligible universe. Compare quote age to the newest option
+// quote in this capture so a completed/closed session does not fail merely
+// because the user opened the page hours later.
+export function screenLiveIvInput(data: VolatilitySurfaceInput, mode: IvQualityMode): IvQualityReport {
+  const buckets = Object.entries(data.by_expiry || {});
+  const total = buckets.reduce((n, [, bucket]) => n + (bucket.strikes?.length || 0), 0);
+  const raw = { input: data, available: false, total, kept: total, wideSpread: 0, oldQuote: 0, missingQuote: 0, isolatedSpike: 0 };
+  if (mode === "raw" || data.data_source !== "live" || data.provenance?.provider !== "alpaca") return raw;
+  const newest = Date.parse(data.provenance.quote_newest || "");
+  const hasQuoteFields = buckets.some(([, bucket]) => bucket.strikes?.some(s => s.quote_bid !== undefined && s.quote_ask !== undefined));
+  if (!Number.isFinite(newest) || !hasQuoteFields) return raw;
+  let kept = 0, wideSpread = 0, oldQuote = 0, missingQuote = 0, isolatedSpike = 0;
+  const by_expiry = Object.fromEntries(buckets.map(([key, bucket]) => [key, {
+    ...bucket,
+    strikes: (bucket.strikes || []).filter(s => {
+      const bid = s.quote_bid, ask = s.quote_ask;
+      const quoteTime = Date.parse(s.quote_timestamp || "");
+      if (bid === undefined || ask === undefined || !Number.isFinite(bid) || !Number.isFinite(ask) || bid <= 0 || ask < bid || !Number.isFinite(quoteTime) || quoteTime > newest + 60_000) {
+        missingQuote++; return false;
+      }
+      if (newest - quoteTime > 30 * 60_000) { oldQuote++; return false; }
+      if ((ask - bid) / ((ask + bid) / 2) > .30) { wideSpread++; return false; }
+      return true;
+    }),
+  }]));
+  // Only isolated local discontinuities are screened. Broad skew and expiry
+  // structure are legitimate, so compare within the same expiry and side and
+  // require valid close neighbors on both sides of the strike.
+  const groups = new Map<string, SurfaceStrike[]>();
+  for (const bucket of Object.values(by_expiry) as typeof buckets[number][1][]) for (const s of bucket.strikes || []) {
+    const key = `${s.expiry}:${s.option_type}`;
+    const group = groups.get(key) || [];
+    group.push(s); groups.set(key, group);
+  }
+  const spikes = new Set<object>();
+  for (const group of Array.from(groups.values())) {
+    const sorted = group.filter(s => Number.isFinite(s.iv)).sort((a, b) => a.strike - b.strike);
+    for (let i = 1; i < sorted.length - 1; i++) {
+      const left = sorted[i - 1], point = sorted[i], right = sorted[i + 1];
+      if (left.strike === point.strike || point.strike === right.strike ||
+          point.strike - left.strike > data.spot * .025 || right.strike - point.strike > data.spot * .025) continue;
+      const neighbors = (left.iv + right.iv) / 2;
+      if (Math.abs(left.iv - right.iv) <= Math.max(.06, neighbors * .25) &&
+          Math.abs(point.iv - neighbors) > Math.max(.10, neighbors * .40) &&
+          ((point.iv > left.iv && point.iv > right.iv) || (point.iv < left.iv && point.iv < right.iv))) spikes.add(point);
+    }
+  }
+  for (const bucket of Object.values(by_expiry) as typeof buckets[number][1][]) {
+    bucket.strikes = (bucket.strikes || []).filter(s => { if (spikes.has(s)) { isolatedSpike++; return false; } kept++; return true; });
+  }
+  return { input: { ...data, by_expiry }, available: true, total, kept, wideSpread, oldQuote, missingQuote, isolatedSpike };
 }
 
 export type SurfaceSide = "otm" | "all" | "call" | "put";

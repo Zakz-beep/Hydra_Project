@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "next lint",
     "setup:chart-python": "node scripts/install-chart-python.cjs",
-    "test:chart-studio": "node --test tests/chart-studio.test.cjs tests/orderflow.test.cjs tests/greeks-input.test.cjs"
+    "test:alpaca-history": "node --test tests/alpaca-history.test.cjs",
+    "test:chart-studio": "node --test tests/chart-studio.test.cjs tests/orderflow.test.cjs tests/greeks-input.test.cjs tests/alpaca-chart.test.cjs tests/options-map.test.cjs"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.3",
@@ -38,6 +39,7 @@
     "@types/react-dom": "^18",
     "@types/react-plotly.js": "^2.6.4",
     "autoprefixer": "^10.0.1",
+    "playwright": "^1.63.0",
     "postcss": "^8",
     "tailwindcss": "^3.4.1",
     "typescript": "^5"

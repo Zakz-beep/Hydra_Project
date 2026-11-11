@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), ts = require('typescript');
 require.extensions['.ts'] = (m, f) => m._compile(ts.transpileModule(fs.readFileSync(f, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, f);
-const { interpolateSmile, collectExpirySmiles, buildVolatilitySurface } = require('../app/lib/volatilitySurface.ts');
+const { interpolateSmile, collectExpirySmiles, buildVolatilitySurface, screenLiveIvInput } = require('../app/lib/volatilitySurface.ts');
 const row = (strike, dte, iv, side = 'call', oi = 20) => ({ strike, dte, expiry: `2026-09-${String(dte + 5).padStart(2, '0')}`, iv, option_type: side, oi });
 const snapshot = { spot: 100, by_expiry: { 7: { strikes: [row(80, 1, .3), row(100, 1, .2), row(120, 1, .25), row(85, 5, .35), row(105, 5, .22), row(125, 5, .27)] }, 30: { strikes: [row(90, 20, .4), row(110, 20, .24), row(130, 20, .3)] } } };
 const options = { side: 'all', minOI: 10, rangePct: 30, quality: 'smooth' };
@@ -46,4 +46,36 @@ test('insufficient data or disjoint strike support returns an explanation, not f
 test('fast mode caps GPU vertices regardless of input size', () => {
   const grid = buildVolatilitySurface(snapshot, { ...options, quality: 'fast' });
   assert.equal(grid.z.flat().length, 48 * 24);
+});
+
+test('live IV screening excludes wide and lagged quotes without changing the source universe', () => {
+  const now = '2026-09-23T20:00:00Z';
+  const live = { ticker: 'SPY', timestamp: now, spot: 100, data_source: 'live', provenance: { provider: 'alpaca', quote_newest: now }, by_expiry: { 7: { strikes: [
+    { ...row(95, 5, .3, 'put'), quote_bid: 1, quote_ask: 1.1, quote_timestamp: now },
+    { ...row(90, 5, .4, 'put'), quote_bid: 1, quote_ask: 1.5, quote_timestamp: now },
+    { ...row(105, 5, .2), quote_bid: 1, quote_ask: 1.1, quote_timestamp: '2026-09-23T19:00:00Z' },
+    { ...row(110, 5, .2), quote_timestamp: now },
+  ] } } };
+  const screened = screenLiveIvInput(live, 'screened');
+  assert.deepEqual([screened.total, screened.kept, screened.wideSpread, screened.oldQuote, screened.missingQuote, screened.isolatedSpike], [4, 1, 1, 1, 1, 0]);
+  assert.deepEqual(screened.input.by_expiry[7].strikes.map(s => s.strike), [95]);
+  assert.equal(live.by_expiry[7].strikes.length, 4);
+  assert.equal(screenLiveIvInput(live, 'raw').kept, 4);
+});
+
+test('old live captures without quote metadata are marked unavailable rather than certified clean', () => {
+  const legacy = { ticker: 'SPY', timestamp: '2026-09-23', spot: 100, data_source: 'live', provenance: { provider: 'alpaca', quote_newest: '2026-09-23T20:00:00Z' }, by_expiry: { 7: { strikes: [row(95, 5, .3)] } } };
+  const result = screenLiveIvInput(legacy, 'screened');
+  assert.equal(result.available, false);
+  assert.equal(result.input, legacy);
+});
+
+test('isolated IV spike is screened but a broad skew slope is retained', () => {
+  const stamp = '2026-09-23T20:00:00Z';
+  const prices = [.20, .24, .70, .28, .32];
+  const points = prices.map((iv, i) => ({ ...row(95 + i, 5, iv, 'put'), quote_bid: 1, quote_ask: 1.1, quote_timestamp: stamp }));
+  const data = { ticker: 'SPY', timestamp: stamp, spot: 100, data_source: 'live', provenance: { provider: 'alpaca', quote_newest: stamp }, by_expiry: { 7: { strikes: points } } };
+  const report = screenLiveIvInput(data, 'screened');
+  assert.equal(report.isolatedSpike, 1);
+  assert.deepEqual(report.input.by_expiry[7].strikes.map(s => s.iv), [.20, .24, .28, .32]);
 });

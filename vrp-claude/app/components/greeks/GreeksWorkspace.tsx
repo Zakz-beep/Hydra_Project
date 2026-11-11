@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import dynamic from "next/dynamic";
 import { Activity, ArrowUpRight, Pause, Play, RefreshCw } from "lucide-react";
 import TickerInput from "../TickerInput";
@@ -18,6 +18,8 @@ import {
 
 const loading = () => <div role="status" className="rounded-xl border border-zinc-800 p-8 text-sm text-zinc-400">Memuat panel…</div>;
 const Surfaces = dynamic(() => import("./GreeksSurfaces"), { ssr: false, loading });
+const Vanna = dynamic(() => import("./VannaLab"), { ssr: false, loading });
+const HedgeFlow = dynamic(() => import("./HedgeFlowMap"), { ssr: false, loading });
 const Chain = dynamic(() => import("./GreeksChainExplorer"), { loading });
 const ContractDesk = dynamic(() => import("./ContractWorkspace"), { ssr: false, loading });
 const Simulator = dynamic(() => import("./SimulatorHub"), { ssr: false, loading });
@@ -34,7 +36,7 @@ const DependencyGraph = dynamic(() => import("./GreeksDependencyGraph"), { ssr: 
 const EtfConstituents = dynamic(() => import("./EtfConstituentPanel"), { loading });
 const RvVix = dynamic(() => import("./RvVixPanel"), { ssr: false, loading });
 
-const tabs = ["Overview", "Strikes", "Contracts", "Surfaces", "Open interest", "Scenarios", "Unusual flow", "ETF constituents", "RV vs VIX", "History", "Backtest", "Signals", "AI research"] as const;
+const tabs = ["Overview", "Strikes", "Contracts", "Surfaces", "Hedge flow", "Vanna lab", "Open interest", "Scenarios", "Unusual flow", "ETF constituents", "RV vs VIX", "History", "Backtest", "Signals", "AI research"] as const;
 type Tab = typeof tabs[number];
 const presets = ["SPY", "QQQ", "IWM", "AAPL", "NVDA", "TSLA", "DIA", "AMD"];
 const descriptions: Record<Tab, string> = {
@@ -44,10 +46,12 @@ const descriptions: Record<Tab, string> = {
   Strikes: "Explore individual contracts and export your filtered chain.",
   Contracts: "Inspect one contract: historical candles, quotes, Greeks and selected-contract streaming.",
   Surfaces: "Explore how volatility and exposure vary across strikes and expiries.",
+  "Hedge flow": "Follow automatic price / native IV updates and modeled hedge changes, or explore manual scenarios.",
+  "Vanna lab": "Map assumed IV-driven hedge pressure by strike and monitor one contract's indicative IV.",
   "Open interest": "Follow expiry concentrations and changes in positioning.",
   Scenarios: "Explore model sensitivity to price, volatility and time.",
   "Unusual flow": "Investigate unusual activity across the options chain.",
-  History: "Review stored snapshots independently of the current data feed.",
+  History: "Explore Alpaca contract price history, MarketData EOD research or captured snapshots.",
   Backtest: "Evaluate historical signals against subsequent outcomes.",
   Signals: "Track changes in the model's exposure signals over time.",
   "AI research": "Investigate the snapshot with your research tools.",
@@ -55,10 +59,12 @@ const descriptions: Record<Tab, string> = {
 
 export default function GreeksWorkspace({ ticker, onTickerChange }: { ticker: string; onTickerChange: (value: string) => void }) {
   const [tab, setTab] = useState<Tab>("Overview");
+  const [hedgeLive, setHedgeLive] = useState(true);
   const [selectedContract, setSelectedContract] = useState<string | null>(null);
   const researchView = tab === "History" || tab === "Backtest" || tab === "Signals" ? tab : null;
-  const independentView = tab === "ETF constituents" || tab === "RV vs VIX";
-  const { data, error, loading: busy, autoRefresh, setAutoRefresh, lastChecked, refresh } = useGreeksSnapshot(ticker);
+  const independentView = Boolean(researchView) || tab === "ETF constituents" || tab === "RV vs VIX";
+  const { data, error, loading: busy, autoRefresh, setAutoRefresh, lastChecked, refresh } = useGreeksSnapshot(ticker, tab === 'Hedge flow' && hedgeLive);
+  const refreshSource = useCallback(() => { void refresh(true); }, [refresh]);
   const regime = data ? (data.total_net_gex > 0 ? "Positive gamma" : data.total_net_gex < 0 ? "Negative gamma" : "Neutral gamma") : "Awaiting snapshot";
 
   const [watermarkConfig, setWatermarkConfig] = useState<WatermarkConfig>(getStoredWatermarkConfig);
@@ -102,6 +108,7 @@ export default function GreeksWorkspace({ ticker, onTickerChange }: { ticker: st
       </div>
       <TickerInput value={ticker} onChange={onTickerChange} presets={presets} />
       <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-zinc-800 pt-3 font-mono text-xs">
+        {researchView && <span className="text-[10px] text-zinc-500">CURRENT SNAPSHOT · separate from historical selection</span>}
         <span className="flex items-center gap-3 text-base text-zinc-100"><span className="rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-sm">{ticker}</span><span className="text-xl font-semibold">{data ? `$${data.spot.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—"}</span></span>
         <span className={data && data.total_net_gex > 0 ? "text-emerald-400" : data && data.total_net_gex < 0 ? "text-red-400" : "text-zinc-400"}>{regime}</span>
         {data && <span className={data.data_source === "live" ? "text-zinc-300" : "text-amber-400"}>{data.data_source === "live" ? data.provenance ? `Alpaca · ${data.provenance.feed}` : "Legacy provider data" : data.data_source === "mixed" ? "Mixed provider + synthetic" : "Synthetic demo data"}</span>}
@@ -138,6 +145,10 @@ export default function GreeksWorkspace({ ticker, onTickerChange }: { ticker: st
         {tab === "Strikes" && <Chain data={data} onOpenContract={symbol => { setSelectedContract(symbol); setTab('Contracts'); }} />}
         {tab === "Contracts" && <ContractDesk key={`${ticker}-${selectedContract || ''}`} data={data} initialSymbol={selectedContract} />}
         {tab === "Surfaces" && <Surfaces data={data} />}
+        {tab === "Hedge flow" && <HedgeFlow data={data} live={hedgeLive} onLiveChange={setHedgeLive}
+          autoRefresh={autoRefresh} onAutoRefreshChange={setAutoRefresh} refreshing={busy}
+          sourceError={error || data.cache?.refresh_error || null} onRefresh={refreshSource} />}
+        {tab === "Vanna lab" && <Vanna data={data} />}
         {tab === "Open interest" && <div className="space-y-4"><OITimeline data={data} /><OIChange ticker={ticker} spot={data.spot} greeksData={data} /></div>}
         {tab === "Scenarios" && <div className="space-y-4"><Simulator ticker={ticker} greeksData={data} /><ExpectedMove ticker={ticker} /><Bounce ticker={ticker} /><VVIX /></div>}
         {tab === "Unusual flow" && <Unusual ticker={ticker} />}

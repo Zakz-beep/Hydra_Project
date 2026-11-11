@@ -11,6 +11,7 @@ export const appearanceDefaults = (light = false): ChartAppearance => ({
   borderUp: '#089981', borderDown: '#f23645', borders: true, wicks: true,
   gridMode: 'both', volume: true, watermark: false,
 });
+export const CLASSIC_APPEARANCE: ChartAppearance = { ...appearanceDefaults(true), background: '#f2f3f5', text: '#434651', gridMode: 'none', up: '#3159b8', down: '#131722', wickUp: '#3159b8', wickDown: '#131722', borderUp: '#3159b8', borderDown: '#131722', crosshair: '#606672' };
 export function normalizeAppearance(value: unknown, light = false): ChartAppearance {
   const result = appearanceDefaults(light); const raw = value as Record<string, unknown> | undefined;
   if (!raw || typeof raw !== 'object') return result;

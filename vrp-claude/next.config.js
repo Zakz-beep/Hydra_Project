@@ -50,10 +50,6 @@ const nextConfig = {
         destination: `${getBackendUrl(8001)}/api/greeks/:path*`,
       },
       {
-        source: "/api/dispersion/:path*",
-        destination: `${getBackendUrl(8009)}/api/dispersion/:path*`,
-      },
-      {
         source: "/api/hrp/:path*",
         destination: `${getBackendUrl(8010)}/api/hrp/:path*`,
       },
@@ -63,8 +59,8 @@ const nextConfig = {
       },
       // Fallback for VRP API
       {
-        // Let the local dynamic macro proxy handle its own timeout/error responses.
-        source: "/api/:path((?!(?:macro|agent-center)(?:/|$)).*)",
+        // Let local dynamic proxies handle their own timeout/error responses.
+        source: "/api/:path((?!(?:macro|agent-center|insider|dispersion)(?:/|$)).*)",
         destination: `${getBackendUrl(8000)}/api/:path*`,
       },
     ];

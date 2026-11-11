@@ -20,8 +20,11 @@ export interface OptionsProvenance {
   provider: string; feed: string; stock_feed?: string; retrieved_at?: string; contracts_retrieved_at?: string;
   spot_timestamp?: string; spot_basis?: string; quote_oldest?: string; quote_newest?: string; oi_dates?: string[];
   contract_count?: number; snapshot_count?: number; eligible_contracts?: number; modeled_contracts?: number;
+  asof_date?: string; listed_expiries?: string[]; mid_iv_candidates?: number; mid_iv_modeled?: number; mid_iv_solver_rejected?: number;
   volume_covered?: number; volume_date?: string; volume_requested_end?: string;
   excluded?: Record<string, number>; greeks_basis?: string; risk_free_rate?: number; warnings?: string[];
+  previous_close?: number | null; previous_close_date?: string | null; session_high?: number | null; session_low?: number | null;
+  previous_session_volume?: number | null; previous_session_volume_date?: string | null;
 }
 
 export interface StrikeGreeks {
@@ -34,7 +37,10 @@ export interface StrikeGreeks {
   contract_symbol?: string;
   oi_date?: string;
   quote_timestamp?: string;
+  quote_bid?: number;
+  quote_ask?: number;
   provider_greeks?: Record<string, number | null>;
+  iv_source?: 'alpaca' | 'mid_bsm';
   mid_price:    number;
   iv:           number;
   delta:        number;
@@ -325,7 +331,7 @@ export async function fetchGBS(ticker: string, force = false): Promise<GBSRespon
 
 export interface EMPeriod {
   label:          string;
-  trading_days:   number;
+  calendar_days:  number;
   iv_used:        number;
   em_1sigma:      number;
   em_2sigma:      number;
@@ -357,18 +363,26 @@ export interface ExpectedMoveResponse {
   timestamp:            string;
   ticker:               string;
   spot:                 number;
-  prev_close:           number;
-  day_high:             number;
-  day_low:              number;
-  actual_move:          number;
-  actual_move_pct:      number;
-  actual_range:         number;
-  actual_range_pct:     number;
-  annualized_iv:        number;
-  em_1d:                number;
-  overextension:        number;
-  overextension_regime: "EXTREME" | "EXTENDED" | "AT_BOUNDARY" | "WITHIN_RANGE";
-  range_utilization:    number;
+  prev_close:           number | null;
+  previous_close_date?: string | null;
+  day_high:             number | null;
+  day_low:              number | null;
+  actual_move:          number | null;
+  actual_move_pct:      number | null;
+  actual_range:         number | null;
+  actual_range_pct:     number | null;
+  price_basis?:         string;
+  iv_basis?:            string;
+  quote_newest?:        string | null;
+  spot_timestamp?:      string | null;
+  quote_spot_gap_minutes?: number | null;
+  quote_age_minutes?:    number | null;
+  cache_stale?:         boolean;
+  annualized_iv:        number | null;
+  em_1d:                number | null;
+  overextension:        number | null;
+  overextension_regime: "EXTREME" | "EXTENDED" | "AT_BOUNDARY" | "WITHIN_RANGE" | null;
+  range_utilization:    number | null;
   standard_periods:     EMPeriod[];
   by_expiry:            EMByExpiry[];
 }

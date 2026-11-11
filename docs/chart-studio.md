@@ -2,13 +2,15 @@
 
 Implemented 2026-09-05. Entry points: `/terminal` and `/?view=lwc`.
 
+Supercharts UI added 2026-10-03: GP now opens a saved-layout landing, also available at `/supercharts`. Create/open a layout to enter Chart Studio on `/supercharts/workspace`. Layouts are local to this browser, with separate chart storage per layout; the previous workspace appears as an existing layout. `/terminal` remains a direct Chart Studio entry. See [implementation.md](../implementation.md) for scope and [UI verification](supercharts-ui-verification.md) for validation.
+
 AI indicator authoring: [portable Python SDK guide](../vrp-claude/public/chart-studio/INDICATOR_AI_GUIDE.md), also downloadable from **Python Studio → AI guide .md**. Give this file to Codex, Antigravity, or other assistants before requesting a script.
 
 Hyperliquid Market explorer discovers active native and HIP-3 perpetuals using `allPerpMetas`, with collateral resolved through `spotMeta`. Catalog requests are coalesced and cached for five minutes. Search aliases such as `TSLAUSDT.P` return canonical contracts such as `xyz:TSLA`; delisted contracts are excluded. Native/HIP-3 filters and **Show more markets** expose the full catalog. The alias does not imply USDT collateral. Provider contract: [official perpetual metadata API](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/perpetuals).
 
 ## Use it
 
-1. Click the symbol at the top; choose Hyperliquid perpetuals or Yahoo Finance. Changing provider preserves separate instrument identities and drawing collections.
+1. Click the symbol at the top; choose Hyperliquid perpetuals, Yahoo Finance, or Alpaca US stocks and ETFs (with an explicit feed). Changing provider preserves separate instrument identities and drawing collections.
 2. Open Python Studio. The default EMA + momentum script is ready to run. Click **Run** or press **Ctrl+Enter**. A fresh worker needs a short runtime startup; subsequent runs reuse it.
 3. Use **New indicator** for RSI, Bollinger bands, breakout markers, realized volatility, or relative value. Import an existing `.py`, or use **AI draft** to create another script tab. AI drafts require the existing OpenRouter configuration and are never executed automatically.
 4. Edit parameters in **Studies** after the first run. Run again to apply edits. **Run on candle close** evaluates completed primary candles; manual Run includes the current provisional bar.
@@ -159,3 +161,33 @@ Commands are in `vrp-claude/tests/chart-*.cjs`; browser scripts require Playwrig
 ## Remaining extensions from the original roadmap
 
 The delivered workspace covers the core chart/Python/drawing/data flow, plus AI drafting, compare input, live asset context, editable Greeks indicators and replay. Multi-chart grids, historical trade CVD/order-book recording, arbitrary cross-asset Greeks mappings, server-synced workspaces, native Python execution, and general historical archival remain separate extensions. Existing Greeks analysis and legacy advanced chart tools stay accessible. Old Canvas drawings are preserved in the legacy workspace; indices without an authoritative source-time mapping are not guessed during migration.
+
+## Alpaca stocks and ETFs (2026-09-20)
+
+Open the symbol picker → **Alpaca · US stocks & ETFs**, choose a feed, then search by symbol or company. **Overnight eligible only** filters the live asset catalog using Alpaca's `attributes` flags (or explicit boolean fields when supplied). Unknown eligibility remains unknown; eligibility/halt badges are catalog observations cached for five minutes, not order authorization. Active catalog discovery includes assets that may not be currently tradable.
+
+Chart Studio reads the existing ignored `python/.env.alpaca` on the Next.js server. Process `APCA_API_KEY_ID`, `APCA_API_SECRET_KEY`, and `ALPACA_ACCOUNT_ENV` override that file. Only official Alpaca hosts receive credentials, redirects are rejected, and no keys reach browser code. `paper`/`live` chooses the read-only asset catalog host. There is no order endpoint. Chart Studio defaults to IEX and persists its own explicit feed choice independently of The Greeks options settings.
+
+| Chart feed | Historical candles | Latest observations |
+| --- | --- | --- |
+| IEX | Single-exchange volume and OHLC | IEX quote/trade stream and snapshot |
+| SIP | Consolidated US equities, entitlement required | SIP stream and snapshot, entitlement required |
+| SIP delayed | `feed=sip`, end at least 16 minutes before capture | `delayed_sip` stream; no current REST snapshot request |
+| BOATS | Overnight venue only, real-time entitlement required for recent data | BOATS quote/trade/bar stream and snapshot |
+| Overnight | `feed=boats`, end at least 16 minutes before capture | Derived `overnight` indicative quotes and delayed/modified trades |
+
+Alpaca supports US equity 24/5 trading for eligible assets: overnight 20:00–04:00 ET, premarket 04:00–09:30, regular 09:30–16:00, after-hours 16:00–20:00, with exchange holidays and eligibility restrictions. **This chart selects a feed; it does not stitch these feeds into one continuous 24-hour history.** IEX is not consolidated volume; BOATS alone is not the entire trading day. Access errors stay explicit, with no feed downgrade or subscription purchase.
+
+All existing intervals use provider-native aggregates: 1/5/15 minutes, 1/4 hours and one day. Prices are raw, volume is shares, and optional native bar VWAP and trade count appear in Markets/Data. Initial requests span 7/30/60/180/365/1825 calendar days respectively. Descending pages are followed and normalized to ascending order, capped explicitly at the latest 20,000 bars. Repeated pagination tokens or incomplete traversal fail; missing sessions are never filled. Same feed/symbol/interval requests coalesce with a ten-second cache.
+
+One authenticated upstream WebSocket per selected feed is shared across browser consumers, symbols and timeframes (maximum 30 symbols per feed). Quote/trade publication is bounded to 500 ms; native bar/correction events trigger a debounced REST refresh, with a one-minute history refresh as a backup. REST native candles remain authoritative, including higher timeframes and corrections. Quotes/trades never manufacture candles. Overnight feeds subscribe to quotes, trades and bars, excluding the unsupported `updatedBars` channel; IEX/SIP use it. Authentication, subscription acknowledgement and observation timestamps are distinct. Reconnection reports a possible gap and refreshes history. Last unsubscribe closes the socket and timers; feed denial leaves REST history usable with an explicit stream error.
+
+Markets/Data show bid/ask, spread, round-lot quote sizes, last trade size in shares, quote/trade age and last candle time. An open connection is not evidence of a fresh quote; markets may be closed. Current observations are hidden during replay and are not passed to Python as historical data. Standard OHLCV remains usable in Python indicators and comparison inputs. Feed identity scopes drawings, watchlists, compare requests, study context, viewport and persistence, including the GP controller's remounts. Estimated candle volume profiles work; Alpaca aggressor-side footprint/L2 order flow is unavailable and never inferred from OHLCV.
+
+Verification: `npm run test:chart-studio`, `node tests/alpaca-chart.browser.cjs` (Playwright/Chrome), `npx tsc --noEmit` and `npm run build` with the dev server stopped. Browser tests cover feed switching, current-data replay redaction, compare feed identity, persistence, GP navigation and 390/768px pickers. Live read-only checks on 2026-09-20 verified IEX, delayed SIP and overnight SPY history, asset discovery, overnight snapshot and stream subscription. This was a weekend check: it establishes access and historical rendering, not arrival of market-open ticks or SIP/BOATS paid entitlement.
+
+Provider references: [24/5 Trading](https://docs.alpaca.markets/us/docs/245-trading-for-trading-api), [historical bars](https://docs.alpaca.markets/us/reference/stockbars), [stock WebSocket](https://docs.alpaca.markets/us/docs/real-time-stock-pricing-data), [asset attributes](https://docs.alpaca.markets/us/reference/get-v2-assets-1).
+
+## Options Map: levels, alerts, gamma heatmap and scanner
+
+Chart Studio has an **Options Map** toolbar button for US equity/ETF charts. It adds current native price-line levels, in-app alerts, a source/expiry-scoped archive heatmap, and an explicit watchlist scanner. Read [Options Map methodology and usage](options-map.md) before modifying this feature. Historical heatmaps contain actual observed captures only; replay cannot request current captures or expose current levels. `python/options_map.py` and the Greeks API use a separate local SQLite archive; the existing BSM/Alpaca methodology and credential storage are unchanged.

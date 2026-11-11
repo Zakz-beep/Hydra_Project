@@ -13,7 +13,7 @@ temp = tempfile.TemporaryDirectory()
 atexit.register(temp.cleanup)
 os.environ['GREEKS_DB_PATH'] = str(Path(temp.name)/'test.db')
 from alpaca_options import AlpacaOptionsProvider, OptionsDataError, NY, DATA_URL
-from Greeks import OptionsInventoryEngine
+from Greeks import OptionsInventoryEngine, implied_vol_from_mid
 from greeks_db import GreeksDatabase
 from fastapi.testclient import TestClient
 import greeks_api
@@ -84,6 +84,71 @@ class AlpacaMigrationTests(unittest.TestCase):
         self.assertTrue(any(params.get('feed')=='indicative' for _,path,params in calls if '/snapshots/' in path))
         self.assertTrue(all('feed' not in params for _,path,params in calls if path.endswith('/bars')))
 
+    def test_previous_close_is_dated_and_current_session_range_is_not_invented(self):
+        now=datetime.now(timezone.utc)
+        today=now.astimezone(NY).date()
+        yesterday=today-timedelta(days=1)
+        def run_with_stock(stock):
+            provider,_=provider_fixture()
+            original_get=provider._get
+            provider._get=lambda base,path,params,deadline: stock if path.endswith('/snapshot') else original_get(base,path,params,deadline)
+            return provider.load('SPY')['provenance']
+        stamp=lambda day: datetime.combine(day, datetime.min.time(), NY).isoformat()
+        latest={'latestTrade':{'p':100,'t':now.isoformat()}}
+        current=run_with_stock({**latest,'dailyBar':{'t':stamp(today),'c':100,'h':102,'l':99,'v':25000},
+                                'prevDailyBar':{'t':stamp(yesterday),'c':98,'v':1000000}})
+        self.assertEqual(current['previous_close'],98)
+        self.assertEqual(current['previous_close_date'],str(yesterday))
+        self.assertEqual((current['session_high'],current['session_low']),(102,99))
+        self.assertEqual(current['previous_session_volume'],1000000)
+        self.assertEqual(current['previous_session_volume_date'],str(yesterday))
+        premarket=run_with_stock({**latest,'dailyBar':{'t':stamp(yesterday),'c':99,'h':101,'l':97,'v':900000},
+                                  'prevDailyBar':{'t':stamp(yesterday-timedelta(days=1)),'c':98}})
+        self.assertEqual(premarket['previous_close'],99)
+        self.assertEqual(premarket['previous_session_volume'],900000)
+        self.assertIsNone(premarket['session_high'])
+        self.assertIsNone(premarket['session_low'])
+        old_trade=run_with_stock({'latestTrade':{'p':99,'t':stamp(yesterday)},
+                                  'dailyBar':{'t':stamp(yesterday),'c':99,'v':900000}})
+        self.assertIsNone(old_trade['previous_close'])
+        self.assertEqual(old_trade['previous_session_volume'],900000)
+        self.assertEqual(old_trade['previous_session_volume_date'],str(yesterday))
+
+    def test_expected_move_uses_screened_alpaca_iv_and_missing_values(self):
+        provider,_=provider_fixture()
+        engine=OptionsInventoryEngine('SPY');engine._provider=provider
+        snapshot=engine.compute_dict()
+        snapshot['provenance'].update({'previous_close':98,'previous_close_date':'2026-09-22',
+                                       'session_high':102,'session_low':99,'stock_feed':'iex'})
+        snapshot['cache']={'stale':False}
+        with patch('greeks_api._get_snapshot',return_value=snapshot), patch('greeks_api.yf.download') as yahoo:
+            response=TestClient(greeks_api.app).get('/api/greeks/expected-move?ticker=SPY')
+        yahoo.assert_not_called()
+        self.assertEqual(response.status_code,200)
+        body=response.json()
+        self.assertEqual(body['prev_close'],98)
+        self.assertEqual(body['actual_move'],2)
+        self.assertEqual(body['standard_periods'][0]['calendar_days'],1)
+        self.assertAlmostEqual(body['em_1d'],round(100*.25*(1/365)**.5,2),places=2)
+        self.assertEqual(body['annualized_iv'],25)
+        self.assertIsNotNone(body['quote_spot_gap_minutes'])
+        self.assertIsNotNone(body['quote_age_minutes'])
+
+        missing=copy.deepcopy(snapshot)
+        missing['provenance']['previous_close']=None
+        missing['provenance']['session_high']=None
+        missing['provenance']['session_low']=None
+        for inventory in missing['by_expiry'].values():
+            for strike in inventory['strikes']:
+                strike['quote_ask']=strike['quote_bid']*2
+        with patch('greeks_api._get_snapshot',return_value=missing):
+            response=TestClient(greeks_api.app).get('/api/greeks/expected-move?ticker=SPY')
+        self.assertEqual(response.status_code,200)
+        body=response.json()
+        for field in ('prev_close','actual_move','actual_range','annualized_iv','em_1d','overextension','overextension_regime','range_utilization'):
+            self.assertIsNone(body[field],field)
+        self.assertEqual(body['standard_periods'],[])
+
     def test_missing_iv_oi_crossed_quotes_and_nonstandard_are_excluded(self):
         _,contracts,snaps=fixture()
         for mutation in ['oi','iv','quote','size']:
@@ -94,6 +159,43 @@ class AlpacaMigrationTests(unittest.TestCase):
                 if mutation=='iv': ss[c['symbol']]['impliedVolatility']=None
                 if mutation=='quote': ss[c['symbol']]['latestQuote']['bp']=3
             provider,_=provider_fixture(cs,ss)
+            with self.assertRaisesRegex(OptionsDataError,'Tidak ada kontrak'): provider.load('SPY')
+
+    def test_friday_0dte_missing_provider_iv_uses_only_recent_quote_midpoints(self):
+        fixed=datetime(2026,9,25,14,tzinfo=timezone.utc)  # Friday, 10:00 New York
+        expiry='2026-09-25'
+        contracts=[]; snapshots={}
+        for kind in ('call','put'):
+            symbol=f"SPY260925{'C' if kind=='call' else 'P'}00100000"
+            contracts.append({'symbol':symbol,'root_symbol':'SPY','size':'100','type':kind,
+                'strike_price':'100','expiration_date':expiry,'open_interest':'200','open_interest_date':'2026-09-24'})
+            snapshots[symbol]={'latestQuote':{'bp':2,'ap':2.1,'t':(fixed-timedelta(seconds=5)).isoformat()},
+                               'impliedVolatility':None,'greeks':{}}
+        provider,_=provider_fixture(contracts,snapshots,volume=False)
+        original_get=provider._get
+        provider._get=lambda base,path,params,deadline: {'latestTrade':{'p':100,'t':fixed.isoformat()}} if path.endswith('/snapshot') else original_get(base,path,params,deadline)
+        with patch('alpaca_options.datetime',wraps=datetime) as clock:
+            clock.now.return_value=fixed
+            engine=OptionsInventoryEngine('SPY');engine._provider=provider
+            result=engine.compute_dict()
+        self.assertIn('0',result['by_expiry'])
+        rows=result['by_expiry']['0']['strikes']
+        self.assertEqual(len(rows),2)
+        self.assertTrue(all(row['iv_source']=='mid_bsm' and .01<row['iv']<5 for row in rows))
+        self.assertEqual(result['provenance']['mid_iv_modeled'],2)
+        self.assertEqual(result['provenance']['mid_iv_solver_rejected'],0)
+        self.assertIn(expiry,result['provenance']['listed_expiries'])
+        self.assertLess(implied_vol_from_mid(2.05,100,100,.5/365,.0525,'call'),5)
+        self.assertIsNone(implied_vol_from_mid(1,100,95,.5/365,.0525,'call'))
+
+        # Same quote three minutes away from the stock trade is not inverted.
+        for snap in snapshots.values():
+            snap['latestQuote']['t']=(fixed-timedelta(minutes=3)).isoformat()
+        provider,_=provider_fixture(contracts,snapshots,volume=False)
+        fresh_get=provider._get
+        provider._get=lambda base,path,params,deadline: {'latestTrade':{'p':100,'t':fixed.isoformat()}} if path.endswith('/snapshot') else fresh_get(base,path,params,deadline)
+        with patch('alpaca_options.datetime',wraps=datetime) as clock:
+            clock.now.return_value=fixed
             with self.assertRaisesRegex(OptionsDataError,'Tidak ada kontrak'): provider.load('SPY')
 
     def test_volume_failure_preserves_missing_and_provenance(self):
@@ -118,6 +220,8 @@ class AlpacaMigrationTests(unittest.TestCase):
         self.assertGreater(next(s for s in rows if s['option_type']=='call')['gex_spotgamma'],0)
         self.assertLess(next(s for s in rows if s['option_type']=='put')['gex_spotgamma'],0)
         self.assertEqual(rows[0]['provider_greeks']['gamma'],.03)
+        self.assertEqual(rows[0]['quote_bid'],2)
+        self.assertEqual(rows[0]['quote_ask'],2.2)
         self.assertIsNone(rows[0]['volume'])
         json.dumps(result,allow_nan=False)
         db=GreeksDatabase(':memory:');db.insert_snapshot(result)

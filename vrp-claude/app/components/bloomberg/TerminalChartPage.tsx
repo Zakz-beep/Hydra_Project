@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import { Instrument } from '../../lib/chart-studio/types';
 import LightweightChartDashboard from '../lwc/core/LightweightChartDashboard';
-export default function TerminalChartPage({ ticker, onTickerChange }: { ticker: string; onTickerChange: (ticker: string) => void }) {
+export default function TerminalChartPage({ ticker, onTickerChange, storageKey, initialName, desktop = false }: { ticker: string; onTickerChange: (ticker: string) => void; storageKey?: string; initialName?: string; desktop?: boolean }) {
   const [resolved, setResolved] = useState<{ ticker: string; instrument: Instrument } | null>(null);
   const [error, setError] = useState(''); const [matches, setMatches] = useState<Instrument[]>([]); const [retry, setRetry] = useState(0);
   useEffect(() => {
@@ -27,6 +27,6 @@ export default function TerminalChartPage({ ticker, onTickerChange }: { ticker: 
   {pending && <section className="rounded-xl border border-slate-700 bg-[#121923] p-6 text-sm text-slate-300" aria-live="polite">
     {error ? <><p>{error}</p><button className="mt-4 rounded border border-slate-600 px-4 py-2" onClick={() => setRetry(n => n + 1)}>Retry market discovery</button></> : matches.length ? <><h2>Choose the Hyperliquid venue for {ticker}</h2><div className="mt-4 flex flex-wrap gap-2">{matches.map(i => <button className="rounded border border-slate-600 p-3" key={i.symbol} onClick={() => onTickerChange(i.symbol)}>{i.symbol} · {i.collateral || 'Collateral not reported'}</button>)}</div></> : `Opening ${ticker}…`}
   </section>}
-  {resolved && <div hidden={pending}><LightweightChartDashboard initialInstrument={resolved.instrument} onInstrumentChange={i => onTickerChange(i.provider === 'hyperliquid' ? i.symbol.includes(':') ? i.symbol : `${i.symbol}USDT.P` : i.symbol)} /></div>}
+  {resolved && <div hidden={pending} style={desktop ? { height: '100%' } : undefined}><LightweightChartDashboard desktop={desktop} storageKey={storageKey} initialName={initialName} initialInstrument={resolved.instrument} onInstrumentChange={i => onTickerChange(i.provider === 'hyperliquid' ? i.symbol.includes(':') ? i.symbol : `${i.symbol}USDT.P` : i.symbol)} /></div>}
   </>;
 }

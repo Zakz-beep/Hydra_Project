@@ -9,9 +9,10 @@ Applies to Codex, Antigravity and any AI editing this repository. Read the root 
 - `app/components/bloomberg/BloombergHeader.tsx`: command combobox, Back/Forward, pins, copy link and module refresh.
 - `app/components/bloomberg/BloombergHelpModal.tsx`: searchable directory generated from the registry, native dialog, keyboard focus and guide download.
 - `app/components/bloomberg/TerminalController.module.css`: scoped visual system for the controller and directory.
-- `app/components/bloomberg/TerminalChartPage.tsx`: resolves GP instruments through the actual Hyperliquid discovery API; passes the instrument to Chart Studio.
+- `app/components/supercharts/SuperchartsHome.tsx`: GP landing with local saved layouts, search, sort and research shortcuts.
+- `app/components/bloomberg/TerminalChartPage.tsx`: resolves instruments through the actual Hyperliquid discovery API; passes the instrument to a selected Chart Studio workspace.
 - `app/page.tsx`: mounts exactly one matching page after URL initialization; connects global tickers to page props.
-- `/terminal` is also a standalone Chart Studio route. Main dashboard GP uses `/?view=gp&ticker=SPY`.
+- `/terminal` retains the standalone Chart Studio route. Main dashboard GP uses `/?view=gp&ticker=SPY` and displays Supercharts. `/supercharts` is the standalone landing; `/supercharts/workspace?layout=ID&ticker=SPY` opens a locally saved layout. Layout links require that browser's storage and do not transfer chart contents to another device.
 
 ## Commands and ticker semantics
 
@@ -19,11 +20,15 @@ Applies to Codex, Antigravity and any AI editing this repository. Read the root 
 
 `ECO` opens Macro Research (`/?view=macro`): USD high-impact calendars, release archives, official news and editable internal economic forecasts. It is a local-universe page; run ECO without an equity ticker. The economic-series selector lives in Forecast Lab. Backend `macro` uses port 8015 through `/api/macro/*`; methodology and source limitations live in root `docs/macro-research.md`.
 
+`INS` opens Insider Activity (`/?view=insider&ticker=AAPL`) with the terminal ticker. `AAPL INS` and `INS AAPL` both filter that ticker; the page's All issuers control explicitly removes the ticker filter until the next ticker command. Backend `insider` uses port 8017 through `/api/insider/*`; sync from LuxAlgo's public SEC ownership dump is manual. Methodology and coverage limits live in root `docs/insider-activity.md`.
+
 Supported forms: `SPY GEX`, `GEX SPY`, `GEX`, `SPY`, optionally a trailing `<GO>`. Codes, aliases and ticker input are case-insensitive. Unknown single words are ticker candidates, not guaranteed available securities. The destination data source determines actual availability. Unknown two-word functions, extra terms, invalid symbols and incompatible page/ticker combinations must show an error without navigating or changing history.
 
-Global ticker pages: VRP, GP, GEX, VOL, RISK, AI. They consume a controller ticker. VOL seeds the model input and sends ticker edits back to the controller when its debounced analysis runs. Other pages manage their own instrument or portfolio inputs: run `COT`, `DCC`, `HRP`, etc. Never display a global ticker as the analyzed security on these pages.
+Global ticker pages: VRP, GP, GEX, VOL, RISK, AI, INS. They consume a controller ticker. VOL seeds the model input and sends ticker edits back to the controller when its debounced analysis runs. Other pages manage their own instrument or portfolio inputs: run `COT`, `DCC`, `HRP`, etc. Never display a global ticker as the analyzed security on these pages.
 
 `GP` conventions:
+
+- The GP label is **Supercharts**. Commands select the landing's ticker, used when creating a layout; existing saved layouts open their own stored instrument. `supercharts`/`superchart` aliases resolve GP, and `lwc`/`chart`/`terminal` remain supported. Discovery and chart requests begin when a layout opens, not on the landing.
 
 - `TSLA GP`, `BBRI.JK GP`, `BTC-USD GP`, `^VIX GP` select Yahoo Finance symbols.
 - `BTCUSDT.P GP` discovers the active Hyperliquid BTC perpetual.

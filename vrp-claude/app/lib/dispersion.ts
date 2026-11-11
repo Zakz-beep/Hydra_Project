@@ -1,271 +1,119 @@
-// vrp-claude/app/lib/dispersion.ts
-// Types & fetch helpers untuk Dispersion Trading & SVI Surface Fitting API
-
-// ─────────────────────────────────────────────────
-// SVI Types
-// ─────────────────────────────────────────────────
-
-export interface SVIParams {
-  a: number;     // level varians keseluruhan
-  b: number;     // kemiringan sayap (konveksitas)
-  rho: number;   // korelasi/skewness (-1 < ρ < 1)
-  m: number;     // pergeseran horizontal
-  sigma: number; // kelancaran di sekitar m
+export type ETF = "SPY" | "QQQ" | "IWM";
+export interface AnalysisInput {
+  etf: ETF; target_dte: number; lookback: number; watchlist: string[];
+  min_oi: number; max_spread_pct: number;
 }
-
-export interface SVICurvePoint {
-  strike: number;
-  svi_iv: number; // dalam persen, mis. 18.5
+export interface SourceCache { stale: boolean; hit?: boolean; captured_at?: string; error: string | null }
+export interface Provenance {
+  provider: string; feed: string; stock_feed: string; retrieved_at: string;
+  spot_timestamp: string; spot_basis: string; oi_dates: string[];
+  spot_source_timestamp?: string; spot_timestamp_basis?: string;
+  quote_oldest: string; quote_newest: string; warnings: string[];
+  eligible_contracts: number; excluded: Record<string, number>; pagination_complete: boolean;
 }
-
-export interface SVIMarketPoint {
-  strike: number;
-  market_iv: number; // dalam persen
-  type: "call" | "put";
-  oi: number;
+export interface OptionLeg {
+  contract_symbol: string; strike: number; expiry: string; type: string;
+  iv: number; iv_source: string; bid: number; ask: number; spread_pct: number;
+  oi: number; oi_date: string; volume: number | null; quote_timestamp: string; quote_age_minutes: number;
 }
-
+export interface MarketPoint { strike: number; market_iv: number; type: "call" | "put"; oi: number; quote_timestamp: string }
+export interface Candidate {
+  ticker: string; name: string; weight: number | null; is_holding: boolean;
+  spot: number | null; expiry: string | null; dte: number | null; atm_iv: number | null;
+  rv: number | null; rv_samples: number; price_asof: string | null;
+  iv_rv_gap: number | null; beta: number | null; correlation: number | null; paired_samples: number;
+  spread_pct: number | null; min_oi: number | null; eligible: boolean; reasons: string[]; errors: string[];
+  call: OptionLeg | null; put: OptionLeg | null; provenance: Provenance | null;
+  cache: Record<string, SourceCache>; smile_points: MarketPoint[];
+}
+export interface Holdings {
+  rows: { symbol: string; name: string; weight: number }[];
+  coverage: number; holdings_asof: string | null; retrieved_at: string | null;
+  source: string; scope_hash: string | null; cache: SourceCache;
+}
+export interface Analysis {
+  version: 2; timestamp: string; scope: AnalysisInput & { holdings_hash: string | null };
+  expiry: string | null; holdings: Holdings; benchmark: Candidate; candidates: Candidate[];
+  expiry_selection?: { listed_nearest: string | null; reason: string };
+  rankings: { iv_below_rv: string[]; iv_above_rv: string[] };
+  session: { regular_session: boolean; reference_session: string; session_open: string; session_close: string };
+  summary: {
+    selected_basket_iv: number | null; iv_weight_coverage: number; eligible_candidates: number;
+    candidate_count: number; selected_basket_realized_correlation: number | null;
+    implied_correlation: null; signal: null; trade_blueprint: null; unavailable_reason: string;
+  };
+  correlation_matrix: { tickers: string[]; values: (number | null)[][]; samples: number[][] };
+  provider: { provider: string; feed: string; stock_feed: string; credentials_configured: boolean };
+  stale: boolean; quality: string; errors: string[];
+}
 export interface SVIResponse {
-  timestamp: string;
-  ticker: string;
-  spot: number;
-  expiry: string;
-  dte: number;
-  T: number;
-  params: SVIParams;
-  rmse: number;
-  fit_quality: "EXCELLENT" | "GOOD" | "FAIR" | "POOR" | "INSUFFICIENT_DATA";
-  is_arbitrage_free: boolean;
-  n_market_points: number;
-  market_points: SVIMarketPoint[];
-  curve_points: SVICurvePoint[];
+  version: 2; ticker: string; timestamp: string; spot: number | null;
+  expiry: string | null; dte: number | null; T: number | null;
+  params: Record<string, number> | null; rmse: number | null; fit_quality: string;
+  butterfly_check: boolean | null; market_points: MarketPoint[];
+  curve_points: { strike: number; svi_iv: number }[]; assumptions: string;
+  provenance: Provenance | null; cache?: Record<string, SourceCache>; errors?: string[];
 }
-
-// ─────────────────────────────────────────────────
-// Correlation Types
-// ─────────────────────────────────────────────────
-
-export interface ConstituentData {
-  ticker: string;
-  weight: number;
-  weight_pct?: number;
-  atm_iv: number | null;
-  contribution: number;
-  market_cap?: number | null;
-  sector_name?: string | null;
+export interface ScanResponse {
+  timestamp: string; dte: number; window_days: number;
+  scan_results: { index: ETF; error: string | null; description?: string; errors?: string[];
+    coverage?: number; stale?: boolean; summary: Analysis["summary"] | null; benchmark?: Candidate }[];
 }
-
-export interface CorrelationResponse {
-  timestamp: string;
-  index: string;
-  dte: number;
-  window_days: number;
-  index_atm_iv: number | null;
-  implied_correlation: number | null;
-  realized_correlation: number | null;
-  spread: number | null;
-  spread_pct: number | null;
-  weights_method?: string;
-  coverage?: string;
-  constituents: ConstituentData[];
+export function fmt(value: number | null | undefined, digits = 2) {
+  return value == null || !Number.isFinite(value) ? "—" : value.toFixed(digits);
 }
-
-// ─────────────────────────────────────────────────
-// Signal Types
-// ─────────────────────────────────────────────────
-
-export type DispersionSignal = "SHORT_DISPERSION" | "LONG_DISPERSION" | "NEUTRAL" | "NO_DATA";
-
-export interface TradeLeg {
-  ticker: string;
-  action: "BUY" | "SELL";
-  instrument: string;
-  weight?: number;
-  atm_iv: number;
-  rationale: string;
+export function normalizedInput(input: AnalysisInput): AnalysisInput {
+  const watchlist = Array.from(new Set(input.watchlist.map(t => t.trim().toUpperCase().replace(/\./g, "-")).filter(Boolean))).sort();
+  if (watchlist.length > 20 || watchlist.some(t => !/^[A-Z][A-Z0-9.\-]{0,14}$/.test(t)))
+    throw new Error("Watchlist: maksimal 20 ticker saham/ETF AS.");
+  if (![7,14,30].includes(input.target_dte) || ![20,60,120].includes(input.lookback) ||
+      !Number.isInteger(input.min_oi) || input.min_oi < 10 || input.min_oi > 1000000 ||
+      !Number.isFinite(input.max_spread_pct) || input.max_spread_pct <= 0 || input.max_spread_pct > 100)
+    throw new Error("Periksa DTE, lookback, OI minimal (10–1.000.000), dan spread (0–100%).");
+  return { etf: input.etf, target_dte: input.target_dte, lookback: input.lookback, watchlist,
+    min_oi: input.min_oi, max_spread_pct: input.max_spread_pct };
 }
-
-export interface TradeBlueprint {
-  strategy: string;
-  index_leg: TradeLeg;
-  constituent_legs: TradeLeg[];
-  profit_condition: string;
-  risk: string;
-  spread_edge: string;
-}
-
-export interface DispersionSignalResponse {
-  timestamp: string;
-  index: string;
-  dte: number;
-  window_days: number;
-  index_atm_iv: number | null;
-  signal: DispersionSignal;
-  signal_strength: number;
-  spread: number | null;
-  spread_pct: number | null;
-  implied_corr: number | null;
-  realized_corr: number | null;
-  description: string;
-  trade_blueprint: TradeBlueprint | null;
-  weights_method?: string;
-  coverage?: string;
-}
-
-// ─────────────────────────────────────────────────
-// Scan Types
-// ─────────────────────────────────────────────────
-
-export interface DispersionScanRow {
-  index: string;
-  index_atm_iv: number | null;
-  implied_correlation: number | null;
-  realized_correlation: number | null;
-  spread: number | null;
-  signal: DispersionSignal;
-  signal_strength: number;
-  description: string;
-  weights_method?: string;
-  coverage?: string;
-}
-
-export interface DispersionScanResponse {
-  timestamp: string;
-  dte: number;
-  window_days: number;
-  scan_results: DispersionScanRow[];
-  n_results: number;
-}
-
-// ─────────────────────────────────────────────────
-// Market Cap / Weights Types
-// ─────────────────────────────────────────────────
-
-export interface WeightsConstituent {
-  ticker: string;
-  weight: number;
-  weight_pct: number;
-  market_cap: number | null;
-  market_cap_fmt: string | null;
-  sector_name: string | null;
-}
-
-export interface WeightsResponse {
-  timestamp: string;
-  index: string;
-  method: string;
-  method_label: string;
-  coverage: string;
-  n_constituents: number;
-  total_market_cap: number | null;
-  total_market_cap_fmt: string | null;
-  constituents: WeightsConstituent[];
-}
-
-// ─────────────────────────────────────────────────
-// Fetch Helpers
-// ─────────────────────────────────────────────────
-
-export async function fetchSVI(ticker: string, dte = 30, force = false): Promise<SVIResponse> {
-  const url = `/api/dispersion/svi?ticker=${encodeURIComponent(ticker)}&dte=${dte}${force ? "&force=true" : ""}`;
-  const res = await fetch(url, { cache: "no-store" });
-  if (!res.ok) throw new Error(`SVI fetch failed: ${res.status}`);
-  return res.json();
-}
-
-export async function fetchDispersionCorrelation(
-  index: string,
-  dte = 30,
-  window = 30,
-  force = false
-): Promise<CorrelationResponse> {
-  const url = `/api/dispersion/correlation?index=${encodeURIComponent(index)}&dte=${dte}&window=${window}${force ? "&force=true" : ""}`;
-  const res = await fetch(url, { cache: "no-store" });
-  if (!res.ok) throw new Error(`Correlation fetch failed: ${res.status}`);
-  return res.json();
-}
-
-export async function fetchDispersionSignal(
-  index: string,
-  dte = 30,
-  window = 30,
-  force = false
-): Promise<DispersionSignalResponse> {
-  const url = `/api/dispersion/signal?index=${encodeURIComponent(index)}&dte=${dte}&window=${window}${force ? "&force=true" : ""}`;
-  const res = await fetch(url, { cache: "no-store" });
-  if (!res.ok) throw new Error(`Dispersion signal fetch failed: ${res.status}`);
-  return res.json();
-}
-
-export async function fetchDispersionScan(dte = 30, window = 30, force = false): Promise<DispersionScanResponse> {
-  const url = `/api/dispersion/scan?dte=${dte}&window=${window}${force ? "&force=true" : ""}`;
-  const res = await fetch(url, { cache: "no-store" });
-  if (!res.ok) throw new Error(`Dispersion scan fetch failed: ${res.status}`);
-  return res.json();
-}
-
-export async function fetchWeights(index: string, force = false): Promise<WeightsResponse> {
-  const url = `/api/dispersion/weights?index=${encodeURIComponent(index)}${force ? "&force=true" : ""}`;
-  const res = await fetch(url, { cache: "no-store" });
-  if (!res.ok) throw new Error(`Weights fetch failed: ${res.status}`);
-  return res.json();
-}
-
-// ─────────────────────────────────────────────────
-// Formatting Helpers
-// ─────────────────────────────────────────────────
-
-export function fmtCorr(val: number | null): string {
-  if (val === null || val === undefined) return "--";
-  return `${(val * 100).toFixed(1)}%`;
-}
-
-export function fmtSpread(val: number | null): string {
-  if (val === null || val === undefined) return "--";
-  const pct = val * 100;
-  return `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%`;
-}
-
-export function fmtCap(val: number | null | undefined): string {
-  if (val === null || val === undefined) return "--";
-  if (val >= 1e12) return `$${(val / 1e12).toFixed(2)}T`;
-  if (val >= 1e9) return `$${(val / 1e9).toFixed(2)}B`;
-  if (val >= 1e6) return `$${(val / 1e6).toFixed(1)}M`;
-  return `$${val.toLocaleString()}`;
-}
-
-export function getMethodBadge(method: string): { label: string; color: string } {
-  switch (method) {
-    case "sector_proxy":      return { label: "DYNAMIC · SECTOR ETF", color: "text-emerald-400 bg-emerald-500/15 border-emerald-500/40" };
-    case "market_cap_top10":   return { label: "DYNAMIC · MARKET CAP", color: "text-blue-400 bg-blue-500/15 border-blue-500/40" };
-    case "static_fallback":    return { label: "STATIC FALLBACK", color: "text-amber-400 bg-amber-500/15 border-amber-500/40" };
-    default:                   return { label: method.toUpperCase(), color: "text-zinc-400 bg-zinc-700/20 border-zinc-700/40" };
+export function scopeKey(input: AnalysisInput) { return JSON.stringify(normalizedInput(input)); }
+async function response<T>(res: Response): Promise<T> {
+  const body = await res.json().catch(() => null);
+  if (!res.ok) {
+    const detail = body?.detail ?? body?.error;
+    throw new Error(typeof detail === "string" ? detail : `Dispersion HTTP ${res.status}`);
   }
+  return body as T;
 }
-
-export function getSignalColor(signal: DispersionSignal): string {
-  switch (signal) {
-    case "SHORT_DISPERSION": return "text-emerald-400";
-    case "LONG_DISPERSION":  return "text-red-400";
-    case "NEUTRAL":          return "text-zinc-400";
-    default:                 return "text-zinc-600";
-  }
+export function fetchAnalysis(input: AnalysisInput, refresh: boolean, signal: AbortSignal) {
+  return fetch("/api/dispersion/analysis", { method: "POST", signal, cache: "no-store",
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...normalizedInput(input), refresh }) }).then(response<Analysis>);
 }
-
-export function getSignalBg(signal: DispersionSignal): string {
-  switch (signal) {
-    case "SHORT_DISPERSION": return "bg-emerald-500/15 border-emerald-500/40";
-    case "LONG_DISPERSION":  return "bg-red-500/15 border-red-500/40";
-    case "NEUTRAL":          return "bg-zinc-700/20 border-zinc-700/40";
-    default:                 return "bg-zinc-800/20 border-zinc-800/40";
-  }
+export function fetchScan(input: AnalysisInput, refresh: boolean, signal: AbortSignal) {
+  return fetch(`/api/dispersion/scan?dte=${input.target_dte}&window=${input.lookback}&force=${refresh}`,
+    { signal, cache: "no-store" }).then(response<ScanResponse>);
 }
-
-export function getSignalLabel(signal: DispersionSignal): string {
-  switch (signal) {
-    case "SHORT_DISPERSION": return "SHORT DISPERSION";
-    case "LONG_DISPERSION":  return "LONG DISPERSION";
-    case "NEUTRAL":          return "NEUTRAL";
-    default:                 return "NO DATA";
-  }
+export function fetchSVI(row: Candidate, signal: AbortSignal) {
+  const query = new URLSearchParams({ ticker: row.ticker, dte: String(row.dte ?? 14) });
+  if (row.expiry) query.set("expiry", row.expiry);
+  if (row.provenance) query.set("capture", row.provenance.retrieved_at);
+  return fetch(`/api/dispersion/svi?${query}`, { signal, cache: "no-store" }).then(response<SVIResponse>);
+}
+export function analysisCSV(data: Analysis) {
+  const columns = ["ticker","source","options_feed","stock_feed","analysis_timestamp","option_capture","price_capture",
+    "expiry","dte","holdings_source","holdings_capture","holdings_asof","holding_weight","etf_coverage","target_dte","lookback",
+    "min_oi_filter","max_spread_pct_filter","spot","spot_timestamp","atm_iv_pct","rv_pct","rv_samples","price_asof","iv_rv_gap_pp",
+    "beta","correlation","eligible","reasons","call_contract","call_iv_pct","call_bid","call_ask","call_oi","call_oi_date","call_quote",
+    "put_contract","put_iv_pct","put_bid","put_ask","put_oi","put_oi_date","put_quote"];
+  const escape = (v: unknown) => {
+    let s = v == null ? "" : String(v);
+    if (typeof v === "string" && /^[=+@-]/.test(s)) s = "'"+s;
+    return '"'+s.replace(/"/g, '""')+'"';
+  };
+  const rows = [data.benchmark, ...data.candidates].map(r => [
+    r.ticker,"alpaca",data.provider.feed,data.provider.stock_feed,data.timestamp,r.provenance?.retrieved_at,r.cache.prices?.captured_at,
+    r.expiry,r.dte,data.holdings.source,data.holdings.retrieved_at,data.holdings.holdings_asof,r.weight,data.holdings.coverage,
+    data.scope.target_dte,data.scope.lookback,data.scope.min_oi,data.scope.max_spread_pct,r.spot,r.provenance?.spot_timestamp,
+    r.atm_iv,r.rv,r.rv_samples,r.price_asof,r.iv_rv_gap,r.beta,r.correlation,r.eligible,r.reasons.join(" | "),
+    r.call?.contract_symbol,r.call?.iv,r.call?.bid,r.call?.ask,r.call?.oi,r.call?.oi_date,r.call?.quote_timestamp,
+    r.put?.contract_symbol,r.put?.iv,r.put?.bid,r.put?.ask,r.put?.oi,r.put?.oi_date,r.put?.quote_timestamp
+  ]);
+  return [columns,...rows].map(row => row.map(escape).join(",")).join("\r\n");
 }

@@ -1,0 +1,41 @@
+.shell{height:100dvh;display:flex;flex-direction:column;overflow:hidden;background:#131722;color:#e8eaef;font:13px Arial,Helvetica,sans-serif;color-scheme:dark}
+.shell button{cursor:pointer;font:inherit;color:inherit}
+.shell button:focus-visible,.shell a:focus-visible{outline:2px solid #91bfff;outline-offset:-3px}
+.titlebar{height:44px;flex-shrink:0;display:flex;align-items:stretch;background:#181c26;border-bottom:1px solid #434651;position:relative;z-index:40;-webkit-app-region:drag;user-select:none}
+.wordmark{display:grid;place-items:center;font-size:12px;font-weight:700;width:64px;flex-shrink:0;color:#ccc}
+.tabs{display:flex;align-items:stretch;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-webkit-app-region:no-drag}
+.tabs::-webkit-scrollbar{display:none}
+.tabs button{border:0;background:none;display:flex;align-items:center;gap:10px;min-height:44px;padding:0 16px;font-size:13px;white-space:nowrap;color:#c5c5c5}
+.tabs>button{border-right:1px solid #666}
+.tab{display:flex;border-right:1px solid #666;min-width:144px;flex-shrink:0}
+.tab>button:first-child{max-width:220px;display:block;overflow:hidden;text-overflow:ellipsis}
+.tabs .closeTab{padding:0;width:44px;min-width:44px;justify-content:center}
+.tabs .selected{background:#131722;color:#fff;box-shadow:inset 0 2px #2962ff}
+.selected>button{color:#fff}
+.tabs button:hover,.launcher:hover,.windowControls button:hover{background:#333}
+.launcher{border:0;background:none;min-width:44px;display:grid;place-items:center;-webkit-app-region:no-drag}
+.dragSpace{flex:1;min-width:20px}
+.windowControls{display:flex;-webkit-app-region:no-drag;flex-shrink:0}
+.windowControls button{border:0;background:none;width:48px;display:grid;place-items:center}
+.windowControls .closeWindow:hover{background:#bd3038}
+.content{flex:1;min-height:0;min-width:0;overflow:auto;outline:none}
+.workspace{padding:20px;min-height:calc(100dvh - 48px)}
+.workspaceHeading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px}
+.workspaceHeading h1{font-size:20px;font-weight:600;margin:0;overflow-wrap:anywhere}
+.workspaceHeading button,.message button{min-height:44px;background:#171717;border:1px solid #777;padding:8px 16px;border-radius:6px;font-size:13px;flex-shrink:0}
+.message{padding:32px;color:#ccc;font-size:14px;line-height:1.6}
+.homeLayout{display:flex;min-height:100%;background:#131722}
+.homeNav{width:224px;flex-shrink:0;background:#181c26;border-right:1px solid #434651;display:flex;flex-direction:column;padding:24px 12px}
+.homeNavHeading{display:flex;align-items:center;gap:12px;padding:8px 14px 24px;color:#e8eaef}
+.homeNavHeading strong{font-size:16px;font-weight:500}
+.homeNav nav{display:grid;gap:4px}
+.homeNav nav button{display:flex;align-items:center;gap:14px;min-height:64px;text-align:left;padding:10px 14px;border:0;border-radius:6px;background:transparent}
+.homeNav nav button:hover{background:#2a2e39}
+.homeNav nav button:first-child{color:#aac3ff;background:#202c46}
+.homeNav nav button>span{font-size:14px}
+.homeNav small{display:block;margin-top:6px;color:#a4a9b8;font-size:11px}
+.homeNav>p{font-size:11px;color:#a4a9b8;margin:auto 14px 0;padding-top:40px}
+.homeLayouts{flex:1;min-width:0}
+.chartWorkspace{height:100%;min-height:0}
+@media(max-width:1000px){.homeNav{width:184px;padding:20px 8px}.homeNavHeading{padding-left:10px}.homeNav nav button{padding:10px}.dragSpace{min-width:0}.wordmark{width:44px}}
+@media(max-width:600px){.homeNav{width:60px;padding:16px 6px}.homeNavHeading{justify-content:center;padding:8px 0 20px}.homeNavHeading strong,.homeNav nav button span,.homeNav>p{display:none}.homeNav nav button{justify-content:center;min-height:48px;padding:8px}.wordmark{display:none}.workspace{padding:12px}}

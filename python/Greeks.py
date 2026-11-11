@@ -11,7 +11,8 @@ Menghitung Greeks aggregate per expiry dan per strike untuk:
 
 Expiry buckets: 0DTE, 1DTE, 7DTE, 14DTE, 30DTE
 Data source   : Alpaca options snapshots + dated contract OI
-Fallback      : none; provider/configuration failures are explicit
+0DTE IV       : labelled BSM midpoint inversion only when Alpaca IV is absent
+Fallback      : no synthetic chain or provider/configuration fallback
 
 Cara pakai:
   from options_inventory import OptionsInventoryEngine
@@ -26,6 +27,7 @@ import numpy as np
 import pandas as pd
 from alpaca_options import AlpacaOptionsProvider, OptionsDataError
 from scipy.stats import norm
+from scipy.optimize import brentq
 from datetime import datetime, date, timedelta, timezone
 from dataclasses import dataclass, field
 from typing import Optional
@@ -324,6 +326,30 @@ def implied_vol_newton(
     return float(sigma)
 
 
+def implied_vol_from_mid(market_price: float, S: float, K: float, T: float, r: float, option_type: str) -> Optional[float]:
+    """Bounded 0DTE midpoint inversion; impossible prices stay unavailable."""
+    if not all(np.isfinite(v) for v in (market_price, S, K, T, r)) or min(market_price, S, K, T) <= 0:
+        return None
+    if option_type not in ('call', 'put'):
+        return None
+
+    def price(sigma: float) -> float:
+        d1, d2 = _d1_d2(S, K, T, r, sigma)
+        discounted = K * np.exp(-r * T)
+        if option_type == 'call':
+            return float(S * norm.cdf(d1) - discounted * norm.cdf(d2))
+        return float(discounted * norm.cdf(-d2) - S * norm.cdf(-d1))
+
+    low, high = price(MIN_IV), price(MAX_IV)
+    if not low + 1e-4 < market_price < high - 1e-4:
+        return None
+    try:
+        iv = float(brentq(lambda sigma: price(sigma) - market_price, MIN_IV, MAX_IV, xtol=1e-8, maxiter=60))
+    except ValueError:
+        return None
+    return iv if abs(price(iv) - market_price) <= 0.005 else None
+
+
 # ════════════════════════════════════════════════════════
 # DATA FETCH & SYNTHETIC FALLBACK
 # ════════════════════════════════════════════════════════
@@ -401,14 +427,18 @@ def _compute_strike_greeks(
         # T (time to expiry dalam tahun)
         T = max(dte_val, 0.5) / 365  # minimal 0.5 hari untuk prevent div/0
 
-        # All displayed/model Greeks use one BSM convention from provider IV.
+        # 0DTE midpoint inversion is separately labelled and cannot silently
+        # replace an invalid native IV on another expiry.
+        iv_source = row.get('iv_source', 'alpaca')
         iv_raw = float(row.get("impliedvolatility", 0) or 0)
-        if MIN_IV <= iv_raw <= MAX_IV:
+        if iv_source == 'mid_bsm':
+            iv = implied_vol_from_mid(mid, S, K, T, r, option_type)
+        elif iv_source == 'alpaca' and MIN_IV <= iv_raw <= MAX_IV:
             iv = iv_raw
         else:
-            iv = implied_vol_newton(mid, S, K, T, r, option_type)
+            return None
 
-        if iv < MIN_IV:
+        if iv is None or iv < MIN_IV:
             return None
 
         # BSM Greeks
@@ -461,7 +491,8 @@ def _compute_strike_greeks(
             charm_exp=round(charm_exp, 4),
             delta_exp=round(delta_exp, 4),
             vega_exp=round(vega_exp, 4),
-            provenance={key: row.get(key) for key in ('contract_symbol', 'oi_date', 'quote_timestamp', 'trade_timestamp', 'provider_greeks', 'contract_size') if row.get(key) is not None},
+            provenance={**{key: row.get(key) for key in ('contract_symbol', 'oi_date', 'quote_timestamp', 'trade_timestamp', 'provider_greeks', 'contract_size', 'iv_source') if row.get(key) is not None},
+                        'quote_bid': bid, 'quote_ask': ask},
         )
     except Exception:
         return None
@@ -987,6 +1018,8 @@ class OptionsInventoryEngine:
         if not all_strikes_data:
             raise OptionsDataError("No valid model Greeks after filtering. An empty chain is not zero exposure.")
         self._provenance["modeled_contracts"] = len(all_strikes_data)
+        self._provenance["mid_iv_modeled"] = sum(s.provenance.get('iv_source') == 'mid_bsm' for s in all_strikes_data)
+        self._provenance["mid_iv_solver_rejected"] = max(0, self._provenance.get('mid_iv_candidates', 0) - self._provenance['mid_iv_modeled'])
         # ── Total aggregate ───────────────────────────
         total_gex   = sum(v.net_gex_spotgamma for v in by_expiry.values())
         total_vanna = sum(v.net_vanna          for v in by_expiry.values())

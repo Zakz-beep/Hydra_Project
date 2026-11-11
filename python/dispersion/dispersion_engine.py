@@ -1,670 +1,377 @@
-"""
-dispersion_engine.py — Dispersion Trading & Implied Correlation Calculator
-===========================================================================
-Menghitung Implied Correlation dari harga opsi index vs konstituen,
-Realized Correlation dari return historis, dan sinyal Dispersion Trading.
-
-Teori Dispersion Trading:
-    σ²_index ≈ Σᵢ wᵢ²σᵢ² + 2·Σᵢ<ⱼ wᵢwⱼσᵢσⱼ·ρᵢⱼ
-
-Dalam bentuk disederhanakan (single avg correlation):
-    σ²_index ≈ (Σᵢ wᵢσᵢ)² · ρ_avg  +  Σᵢ wᵢ²σᵢ² · (1 - ρ_avg)
-
-Dari sini kita isolasi ρ_implied:
-    ρ_implied = (σ²_index - Σᵢ wᵢ²σᵢ²) / [(Σᵢ wᵢσᵢ)² - Σᵢ wᵢ²σᵢ²]
-
-Spread = ρ_implied - ρ_realized
-  → Positif tinggi: Index vol overpriced → SHORT Dispersion
-  → Negatif ekstrem: Index vol underpriced → LONG Dispersion
-"""
+"""Dispersion v2: partial ETF holdings and native-IV research, never trade signals."""
+from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError
+from datetime import datetime, timedelta, timezone
+import copy
+import hashlib
+import json
+import math
+import re
+import threading
+import time
 
 import numpy as np
+import pandas as pd
 import yfinance as yf
-import time
-import threading
-from typing import Optional
-from datetime import datetime
+from pydantic import BaseModel, Field, ConfigDict, field_validator
+from typing import Literal
 
-# Import SVI model untuk SVI-Smoothed IV
-from svi_model import fit_svi, svi_iv
+from alpaca_options import AlpacaOptionsProvider, OptionsDataError, provider_status, timestamp, finite, NY
+from alpaca_history import calendar
+from greeks_market_research import close_history
+from greeks_research_math import holdings_rows, daily_close, relative_metrics
+try:
+    from .svi_model import fit_svi, generate_svi_curve
+except ImportError:
+    from svi_model import fit_svi, generate_svi_curve
 
-# ═══════════════════════════════════════════════
-# STATIC FALLBACK CONFIGURATION
-# ═══════════════════════════════════════════════
-
-# Hanya dipakai jika dynamic fetch gagal total
-DEFAULT_INDEX_CONFIG = {
-    "SPY": {
-        "constituents": ["XLK", "XLF", "XLV", "XLC", "XLY", "XLP", "XLE", "XLI", "XLRE", "XLB", "XLU"],
-        "weights":      [0.310, 0.130, 0.120, 0.090, 0.100, 0.060, 0.035, 0.085, 0.025, 0.025, 0.025],
-    },
-    "QQQ": {
-        "constituents": ["AAPL", "MSFT", "NVDA", "AMZN", "META", "GOOGL", "AVGO", "TSLA", "COST", "NFLX"],
-        "weights":      [0.090, 0.080, 0.075, 0.055, 0.050, 0.050, 0.040, 0.035, 0.030, 0.025],
-    },
-    "IWM": {
-        "constituents": ["XLK", "XLF", "XLV", "XLC", "XLY", "XLP", "XLE", "XLI", "XLRE", "XLB", "XLU"],
-        "weights":      [0.150, 0.160, 0.140, 0.040, 0.100, 0.040, 0.060, 0.140, 0.060, 0.050, 0.060],
-    },
-}
+SUPPORTED_INDICES = ("SPY", "QQQ", "IWM")
+PARTIAL_REASON = "Top holdings are a partial ETF basket. Whole-ETF implied correlation, automatic signals and trade blueprints are unavailable."
+# ponytail: process-local cache; persistent source locks suit a local ticker universe, add waiter-aware eviction if that universe grows.
+_cache, _locks, _guard = {}, {}, threading.Lock()
+TTL = 300
 
 
-# ═══════════════════════════════════════════════
-# DYNAMIC SECTOR PROXY + MARKET-CAP WEIGHTING
-# ═══════════════════════════════════════════════
+class AnalysisRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    etf: Literal["SPY", "QQQ", "IWM"] = "SPY"
+    target_dte: int = Field(default=14, ge=1, le=90)
+    lookback: int = Field(default=20, ge=10, le=120)
+    watchlist: list[str] = Field(default_factory=list, max_length=20)
+    min_oi: int = Field(default=100, ge=10, le=1000000)
+    max_spread_pct: float = Field(default=20, gt=0, le=100)
+    refresh: bool = False
 
-# 11 Select Sector SPDR ETFs — dekomposisi 100% dari S&P 500
-# Setiap ETF ini melacak satu sektor dari S&P 500.
-# Gabungan ke-11 ETF = SPY secara utuh.
-SPY_SECTOR_ETFS = [
-    {"ticker": "XLK",  "name": "Technology"},
-    {"ticker": "XLF",  "name": "Financials"},
-    {"ticker": "XLV",  "name": "Health Care"},
-    {"ticker": "XLC",  "name": "Comm Services"},
-    {"ticker": "XLY",  "name": "Consumer Disc"},
-    {"ticker": "XLP",  "name": "Consumer Staples"},
-    {"ticker": "XLE",  "name": "Energy"},
-    {"ticker": "XLI",  "name": "Industrials"},
-    {"ticker": "XLRE", "name": "Real Estate"},
-    {"ticker": "XLB",  "name": "Materials"},
-    {"ticker": "XLU",  "name": "Utilities"},
-]
-
-# IWM juga bisa di-proxy dengan sector ETFs (approx, karena weight sektor berbeda)
-IWM_SECTOR_ETFS = SPY_SECTOR_ETFS  # Sama ETF-nya, tapi bobot akan berbeda via market cap
-
-# Top 10 Nasdaq-100 holdings by market cap (~55% coverage QQQ)
-QQQ_TOP_HOLDINGS = ["AAPL", "MSFT", "NVDA", "AMZN", "META",
-                    "GOOGL", "AVGO", "TSLA", "COST", "NFLX"]
-
-# Semua indeks yang didukung
-SUPPORTED_INDICES = ["SPY", "QQQ", "IWM"]
+    @field_validator("watchlist")
+    @classmethod
+    def valid_symbols(cls, values):
+        result = []
+        for value in values:
+            value = value.strip().upper()
+            if not re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,14}", value):
+                raise ValueError("Watchlist requires US stock/ETF symbols.")
+            # Same share-class spelling as the Yahoo holdings helper.
+            value = value.replace(".", "-")
+            if value not in result:
+                result.append(value)
+        return result
 
 
-# ═══════════════════════════════════════════════
-# DYNAMIC WEIGHT CACHE (1 jam TTL)
-# ═══════════════════════════════════════════════
-
-_weight_cache: dict = {}
-_weight_cache_ts: dict = {}
-WEIGHT_CACHE_TTL = 3600  # 1 jam — bobot sektor stabil intraday
-
-
-def _fetch_dynamic_weights(
-    tickers: list[str],
-    use_total_assets: bool = False,
-) -> Optional[dict]:
-    """
-    Fetch Market Cap (untuk saham) atau Total Assets/AUM (untuk ETF)
-    secara paralel, lalu hitung bobot dinamis.
-
-    Args:
-        tickers         : list ticker untuk di-fetch
-        use_total_assets: True  → pakai totalAssets (untuk ETF)
-                          False → pakai marketCap (untuk saham individual)
-
-    Returns:
-        dict {
-            "constituents": [ticker_sorted_by_weight_desc],
-            "weights":      [normalized_weight],
-            "market_caps":  {ticker: cap_value},
-            "total":        total_cap,
-        }
-        atau None jika gagal
-    """
-    cache_key = f"wt_{'etf' if use_total_assets else 'mc'}_{'_'.join(sorted(tickers))}"
-    now = time.time()
-
-    if cache_key in _weight_cache and (now - _weight_cache_ts.get(cache_key, 0)) < WEIGHT_CACHE_TTL:
-        return _weight_cache[cache_key]
-
-    caps: dict[str, float] = {}
-    lock = threading.Lock()
-
-    def _worker(tkr: str):
+def cached_source(key, loader, refresh=False, deadline=None):
+    with _guard:
+        lock = _locks.setdefault(key, threading.Lock())
+    remaining = max(0, (deadline or time.monotonic()+120)-time.monotonic())
+    if not lock.acquire(timeout=remaining):
+        raise OptionsDataError("Source fetch deadline exceeded.")
+    try:
+        entry = _cache.get(key)
+        if entry and not refresh and time.monotonic()-entry[0] < TTL:
+            return copy.deepcopy(entry[1]), {"stale": False, "hit": True, "captured_at": entry[2], "error": None}
         try:
-            info = yf.Ticker(tkr).info
-            if use_total_assets:
-                # ETF: totalAssets (AUM) lebih representatif
-                val = info.get("totalAssets") or info.get("marketCap") or 0
-            else:
-                # Saham: marketCap
-                val = info.get("marketCap") or info.get("totalAssets") or 0
-            if val and val > 0:
-                with lock:
-                    caps[tkr] = float(val)
-        except Exception:
-            pass
+            if deadline is not None and time.monotonic() >= deadline:
+                raise OptionsDataError('Source fetch deadline exceeded.')
+            value = loader()
+            if deadline is not None and time.monotonic() >= deadline:
+                raise OptionsDataError('Source fetch deadline exceeded.')
+        except Exception as exc:
+            message = str(exc) if isinstance(exc, (OptionsDataError, ValueError)) else "Source unavailable; retry later."
+            if entry:
+                return copy.deepcopy(entry[1]), {"stale": True, "hit": True, "captured_at": entry[2], "error": message}
+            raise OptionsDataError(message, getattr(exc, "status", 502)) from None
+        captured = datetime.now(timezone.utc).isoformat()
+        with _guard:
+            if len(_cache) >= 128 and key not in _cache:
+                oldest = min(_cache, key=lambda k: _cache[k][0])
+                _cache.pop(oldest)
+            _cache[key] = (time.monotonic(), value, captured)
+        return copy.deepcopy(value), {"stale": False, "hit": False, "captured_at": captured, "error": None}
+    finally:
+        lock.release()
 
-    threads = [threading.Thread(target=_worker, args=(t,), daemon=True) for t in tickers]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(timeout=30)
 
-    if len(caps) < 2:
-        return None
+def load_holdings(etf, refresh=False, deadline=None):
+    rows, cache = cached_source(("holdings", etf),
+        lambda: holdings_rows(yf.Ticker(etf).funds_data.top_holdings), refresh, deadline)
+    return {"rows": rows, "coverage": sum(r["weight"] for r in rows),
+            "holdings_asof": None, "retrieved_at": cache["captured_at"],
+            "source": "Yahoo Finance fund top holdings", "cache": cache,
+            "scope_hash": hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()[:16]}
 
-    total = sum(caps.values())
-    if total <= 0:
-        return None
 
-    # Sort by weight descending (sektor terbesar di atas)
-    sorted_items = sorted(caps.items(), key=lambda x: x[1], reverse=True)
+def session_context(now):
+    cal = calendar(now.year)
+    today = now.astimezone(NY).date().isoformat()
+    session = cal.date_to_session(today, direction="previous")
+    opened, closed = cal.session_open(session), cal.session_close(session)
+    active = opened <= pd.Timestamp(now) < closed
+    completed = cal.previous_session(session) if pd.Timestamp(now) < closed else session
+    return {"regular_session": bool(active), "reference_session": str(completed.date()),
+            "session_open": opened.isoformat(), "session_close": closed.isoformat()}
 
-    result = {
-        "constituents": [tkr for tkr, _ in sorted_items],
-        "weights":      [cap / total for _, cap in sorted_items],
-        "market_caps":  {tkr: cap for tkr, cap in sorted_items},
-        "total":        total,
-    }
 
-    _weight_cache[cache_key] = result
-    _weight_cache_ts[cache_key] = now
+def session_prices(series, now):
+    prices = daily_close(series)
+    if prices.empty:
+        return prices
+    cal = calendar(now.year)
+    context = session_context(now)
+    end = pd.Timestamp(context["reference_session"])
+    start = max(prices.index.min(), pd.Timestamp(f"{now.year-1}-01-01"))
+    if start > end:
+        return prices.iloc[:0]
+    sessions = pd.DatetimeIndex(cal.sessions_in_range(start, end)).tz_localize(None)
+    return prices.reindex(sessions)
+
+
+def realized_vol(prices, lookback):
+    returns = np.log(prices / prices.shift(1)).tail(lookback)
+    count = int(returns.notna().sum())
+    valid = count == lookback and count >= 20
+    return {"rv": finite(returns.std(ddof=1)*math.sqrt(252)*100) if valid else None,
+            "rv_samples": count, "price_asof": str(prices.last_valid_index().date()) if prices.last_valid_index() is not None else None}
+
+
+def freshness(stamp, now, context):
+    observed = timestamp(stamp)
+    if observed is None or observed > now+timedelta(minutes=1):
+        return False
+    if context["regular_session"]:
+        return now-observed <= timedelta(minutes=30)
+    cal = calendar(now.year)
+    session = context["reference_session"]
+    return cal.session_open(session).to_pydatetime() <= observed <= cal.session_close(session).to_pydatetime()
+
+
+def option_leg(row, now):
+    mid = (row["bid"]+row["ask"])/2
+    return {"contract_symbol": row["contract_symbol"], "strike": float(row["strike"]),
+            "expiry": row["expiry"], "type": row["option_type"],
+            "iv": float(row["impliedvolatility"])*100, "iv_source": row["iv_source"],
+            "bid": float(row["bid"]), "ask": float(row["ask"]),
+            "spread_pct": (row["ask"]-row["bid"])/mid*100,
+            "oi": int(row["openinterest"]), "oi_date": row["oi_date"],
+            "volume": finite(row.get("volume")), "quote_timestamp": row["quote_timestamp"],
+            "quote_age_minutes": (now-timestamp(row["quote_timestamp"])).total_seconds()/60}
+
+
+def choose_expiry(bundle, req, now):
+    if not bundle:
+        return None, None
+    listed = [e for e in bundle['provenance']['listed_expiries']
+              if 7 <= (datetime.fromisoformat(e).date()-now.astimezone(NY).date()).days <= 35]
+    listed.sort(key=lambda e: (abs((datetime.fromisoformat(e).date()-now.astimezone(NY).date()).days-req.target_dte), e))
+    context = session_context(now)
+    for expiry in listed:
+        if atm_pair(bundle, expiry, req, now, context)['atm_iv'] is not None:
+            return expiry, listed[0]
+    return None, listed[0] if listed else None
+
+
+def atm_pair(bundle, expiry, req, now, context):
+    result = {"atm_iv": None, "call": None, "put": None, "spread_pct": None,
+              "min_oi": None, "reasons": [], "smile_points": []}
+    if not bundle or not expiry or expiry not in bundle["chains"]:
+        result["reasons"].append("Exact ETF expiry has no eligible native-IV chain.")
+        return result
+    calls, puts = bundle["chains"][expiry]
+    calls = calls.loc[calls.iv_source == "alpaca"] if not calls.empty else calls
+    puts = puts.loc[puts.iv_source == "alpaca"] if not puts.empty else puts
+    common = sorted(set(calls.get("strike", [])) & set(puts.get("strike", [])),
+                    key=lambda strike: (abs(strike/bundle["spot"]-1), strike))
+    for frame, kind in ((calls, "call"), (puts, "put")):
+        for row in frame.to_dict("records"):
+            if abs(row["strike"]/bundle["spot"]-1) <= .30:
+                result["smile_points"].append({"strike": float(row["strike"]),
+                    "market_iv": float(row["impliedvolatility"])*100, "type": kind,
+                    "oi": int(row["openinterest"]), "quote_timestamp": row["quote_timestamp"]})
+    if not common or abs(common[0]/bundle["spot"]-1) > .05:
+        result["reasons"].append("No same-strike ATM call/put pair within 5% of spot.")
+        return result
+    strike = common[0]
+    result["call"] = option_leg(calls.loc[calls.strike == strike].iloc[0].to_dict(), now)
+    result["put"] = option_leg(puts.loc[puts.strike == strike].iloc[0].to_dict(), now)
+    result["atm_iv"] = (result["call"]["iv"]+result["put"]["iv"])/2
+    result["spread_pct"] = max(result["call"]["spread_pct"], result["put"]["spread_pct"])
+    result["min_oi"] = min(result["call"]["oi"], result["put"]["oi"])
+    if result["min_oi"] < req.min_oi:
+        result["reasons"].append(f"OI below {req.min_oi} on at least one leg.")
+    if result["spread_pct"] > req.max_spread_pct:
+        result["reasons"].append(f"Bid/ask spread exceeds {req.max_spread_pct:g}% of midpoint.")
+    if not freshness(bundle["provenance"]["spot_timestamp"], now, context):
+        result["reasons"].append("Spot observation fails session/freshness filter.")
+    if any(not freshness(result[k]["quote_timestamp"], now, context) for k in ("call", "put")):
+        result["reasons"].append("Option quote fails session/freshness filter.")
     return result
 
 
-def get_dynamic_index_config(index: str) -> Optional[dict]:
-    """
-    Entry point utama: ambil konfigurasi konstituen + bobot dinamis.
+def load_asset(symbol, req, deadline, provider, now):
+    asset = {"ticker": symbol, "bundle": None, "prices": None, "errors": [], "cache": {}}
+    for kind in ("prices", "options"):
+        try:
+            if time.monotonic() >= deadline:
+                raise OptionsDataError("Analysis deadline exceeded.")
+            if kind == "prices":
+                key = ("prices", symbol, str(now.astimezone(NY).date()))
+                loader = lambda: close_history(symbol, adjusted=True, period="1y")
+            else:
+                key = ("options", symbol, provider["feed"], provider["stock_feed"], provider["account_environment"],
+                       str(now.astimezone(NY).date()), 7, 35, 'regular_session')
+                loader = lambda: AlpacaOptionsProvider().load(symbol.replace("-", "."), min_dte=7, max_dte=35,
+                                                              include_volume=False, refresh=req.refresh, deadline=deadline, regular_session_only=True)
+            value, cache = cached_source(key, loader, req.refresh, deadline)
+            asset["cache"][kind] = cache
+            if cache["error"]:
+                asset["errors"].append(f"{kind}: {cache['error']} (previous cache retained)")
+            if kind == "prices":
+                asset["prices"] = session_prices(value, now)
+            else:
+                asset["bundle"] = value
+        except Exception as exc:
+            asset["errors"].append(f"{kind}: "+(str(exc) if isinstance(exc, OptionsDataError) else "Source unavailable."))
+    return asset
 
-    SPY → 11 SPDR Sector ETFs (100% coverage, Sector Proxy)
-    QQQ → Top 10 Nasdaq-100 holdings (Market-Cap weighted)
-    IWM → 11 Sector ETFs (approx proxy, bobot berbeda dari SPY)
 
-    Falls back ke DEFAULT_INDEX_CONFIG jika fetch gagal.
+def rankings(rows):
+    eligible = [r for r in rows if r["eligible"]]
+    tie = lambda r: (r["spread_pct"], -r["min_oi"], r["ticker"])
+    low = sorted((r for r in eligible if r["iv_rv_gap"] < 0), key=lambda r: (r["iv_rv_gap"], *tie(r)))
+    high = sorted((r for r in eligible if r["iv_rv_gap"] > 0), key=lambda r: (-r["iv_rv_gap"], *tie(r)))
+    return {"iv_below_rv": [r["ticker"] for r in low], "iv_above_rv": [r["ticker"] for r in high]}
 
-    Returns:
-        dict {
-            "constituents":  [tickers],
-            "weights":       [normalized_weights],
-            "method":        "sector_proxy" | "market_cap_top10" | "static_fallback",
-            "coverage":      "~100%" | "~55%" | "~25%",
-            "sector_names":  {ticker: name} (hanya untuk sector proxy),
-            "market_caps":   {ticker: value} (jika dynamic berhasil),
-        }
-    """
-    index = index.upper()
 
-    if index == "SPY":
-        sector_tickers = [s["ticker"] for s in SPY_SECTOR_ETFS]
-        dynamic = _fetch_dynamic_weights(sector_tickers, use_total_assets=True)
+def correlation_matrix(assets, lookback):
+    symbols = list(assets)
+    matrix, counts = [], []
+    for a in symbols:
+        values, samples = [], []
+        for b in symbols:
+            x, y = assets[a].get("prices"), assets[b].get("prices")
+            if x is None or y is None:
+                values.append(None); samples.append(0); continue
+            metric = relative_metrics(x, y, lookback)
+            values.append(metric["correlation"]); samples.append(metric["samples"])
+        matrix.append(values); counts.append(samples)
+    return {"tickers": symbols, "values": matrix, "samples": counts}
 
-        if dynamic:
-            name_map = {s["ticker"]: s["name"] for s in SPY_SECTOR_ETFS}
-            return {
-                "constituents": dynamic["constituents"],
-                "weights":      dynamic["weights"],
-                "method":       "sector_proxy",
-                "coverage":     "~100%",
-                "sector_names": {tkr: name_map.get(tkr, tkr) for tkr in dynamic["constituents"]},
-                "market_caps":  dynamic["market_caps"],
-            }
 
-    elif index == "QQQ":
-        dynamic = _fetch_dynamic_weights(QQQ_TOP_HOLDINGS, use_total_assets=False)
+def selected_basket_correlation(holdings, assets, lookback):
+    valid = [r for r in holdings if assets.get(r["symbol"], {}).get("prices") is not None]
+    if len(valid) < 2:
+        return None
+    # Common exact sessions keep the covariance matrix and pair weights aligned.
+    returns = pd.concat({r["symbol"]: assets[r["symbol"]]["prices"].pct_change(fill_method=None)
+                         for r in valid}, axis=1).tail(lookback).dropna()
+    if len(returns) < 20:
+        return None
+    vols, corr = returns.std(ddof=1), returns.corr()
+    numerator = denominator = 0.0
+    for i, a in enumerate(valid):
+        for b in valid[i+1:]:
+            weight = a["weight"]*b["weight"]*vols[a["symbol"]]*vols[b["symbol"]]
+            if weight > 0 and np.isfinite(corr.loc[a["symbol"], b["symbol"]]):
+                denominator += weight
+                numerator += weight*corr.loc[a["symbol"], b["symbol"]]
+    return finite(numerator/denominator) if denominator > 0 else None
 
-        if dynamic:
-            return {
-                "constituents": dynamic["constituents"],
-                "weights":      dynamic["weights"],
-                "method":       "market_cap_top10",
-                "coverage":     "~55%",
-                "market_caps":  dynamic["market_caps"],
-            }
 
-    elif index == "IWM":
-        sector_tickers = [s["ticker"] for s in IWM_SECTOR_ETFS]
-        dynamic = _fetch_dynamic_weights(sector_tickers, use_total_assets=True)
-
-        if dynamic:
-            name_map = {s["ticker"]: s["name"] for s in IWM_SECTOR_ETFS}
-            return {
-                "constituents": dynamic["constituents"],
-                "weights":      dynamic["weights"],
-                "method":       "sector_proxy",
-                "coverage":     "~85%",
-                "sector_names": {tkr: name_map.get(tkr, tkr) for tkr in dynamic["constituents"]},
-                "market_caps":  dynamic["market_caps"],
-            }
-
-    # ─── Fallback: static config ───
-    static = DEFAULT_INDEX_CONFIG.get(index)
-    if static:
-        return {
-            "constituents": static["constituents"],
-            "weights":      static["weights"],
-            "method":       "static_fallback",
-            "coverage":     "~25%",
-        }
-
-    return None
-
-# ═══════════════════════════════════════════════
-# IV DATA FETCHER (dari yfinance langsung)
-# ═══════════════════════════════════════════════
-
-# Cache sederhana untuk menghindari rate limit yfinance
-_iv_cache: dict = {}
-_iv_cache_ts: dict = {}
-IV_CACHE_TTL = 300  # 5 menit
-
-def _fetch_atm_iv_yf(ticker: str, dte_target: int = 30) -> Optional[float]:
-    """
-    Ambil ATM IV dari yfinance options chain untuk ticker tertentu,
-    untuk expiry yang paling mendekati dte_target hari.
-
-    Returns: IV annualized (desimal, mis. 0.18 = 18%), atau None jika gagal.
-    """
-    cache_key = f"{ticker}_{dte_target}"
-    now = time.time()
-
-    # Kembalikan cache jika masih fresh
-    if cache_key in _iv_cache and (now - _iv_cache_ts.get(cache_key, 0)) < IV_CACHE_TTL:
-        return _iv_cache[cache_key]
-
+def analysis(req, deadline=None, now=None, shared_assets=None):
+    now = now or datetime.now(timezone.utc)
+    deadline = deadline or time.monotonic()+120
+    provider = provider_status()
+    scope = req.model_dump(exclude={"refresh"})
+    context = session_context(now)
+    errors = []
+    pool = ThreadPoolExecutor(max_workers=3)
+    holdings_future = pool.submit(load_holdings, req.etf, req.refresh, deadline)
     try:
-        tkr = yf.Ticker(ticker)
-        spot_hist = tkr.history(period="1d", interval="1m")
-        if spot_hist.empty:
-            return None
-        spot = float(spot_hist["Close"].iloc[-1])
-
-        expirations = tkr.options
-        if not expirations:
-            return None
-
-        # Pilih expiry terdekat ke dte_target
-        today = datetime.now().date()
-        best_expiry = None
-        best_diff = float("inf")
-
-        for exp_str in expirations:
-            exp_date = datetime.strptime(exp_str, "%Y-%m-%d").date()
-            diff = abs((exp_date - today).days - dte_target)
-            if diff < best_diff:
-                best_diff = diff
-                best_expiry = exp_str
-
-        if not best_expiry:
-            return None
-
-        chain = tkr.option_chain(best_expiry)
-        calls = chain.calls[chain.calls["impliedVolatility"] > 0.01].copy()
-        puts  = chain.puts[chain.puts["impliedVolatility"] > 0.01].copy()
-
-        # Gabungkan calls dan puts
-        all_opts = []
-        for _, row in calls.iterrows():
-            all_opts.append({"strike": float(row["strike"]), "iv": float(row["impliedVolatility"]), "oi": int(row.get("openInterest", 0) or 0)})
-        for _, row in puts.iterrows():
-            all_opts.append({"strike": float(row["strike"]), "iv": float(row["impliedVolatility"]), "oi": int(row.get("openInterest", 0) or 0)})
-
-        if not all_opts:
-            return None
-
-        # Filter: strike 70% – 130% dari spot
-        all_opts = [o for o in all_opts if spot * 0.70 <= o["strike"] <= spot * 1.30]
-
-        # Ambil IV terbaik per strike (preferensi OI lebih besar)
-        strike_iv_map = {}
-        for o in all_opts:
-            s = o["strike"]
-            if s not in strike_iv_map or o["oi"] > strike_iv_map[s]["oi"]:
-                strike_iv_map[s] = o
-
-        sorted_strikes = sorted(strike_iv_map.values(), key=lambda x: x["strike"])
-        if len(sorted_strikes) < 4:
-            return None
-
-        strikes = np.array([o["strike"] for o in sorted_strikes])
-        ivs = np.array([o["iv"] for o in sorted_strikes])
-
-        # Hitung Time to Expiry (T)
-        actual_dte = (datetime.strptime(best_expiry, "%Y-%m-%d").date() - today).days
-        T = max(actual_dte, 1) / 365.0
-
-        # Fitting SVI
-        fit_result = fit_svi(strikes=strikes, ivs=ivs, spot=spot, T=T)
-        params = fit_result["params"]
-
-        # Hitung ATM IV dari kurva SVI (k=0 karena log(spot/spot) = 0)
-        # SVI menghasilkan variance w(k). ATM IV = sqrt(w(0)/T)
-        # svi_iv array shape, jadi kita ambil index 0
-        k_atm = np.array([0.0])
-        atm_iv_smoothed = float(svi_iv(k_atm, T, params["a"], params["b"], params["rho"], params["m"], params["sigma"])[0])
-
-        _iv_cache[cache_key] = atm_iv_smoothed
-        _iv_cache_ts[cache_key] = now
-        return atm_iv_smoothed
-
-    except Exception:
-        return None
-
-
-def fetch_multi_atm_iv(tickers: list[str], dte_target: int = 30) -> dict[str, Optional[float]]:
-    """
-    Fetch ATM IV untuk banyak ticker secara paralel menggunakan thread pool.
-    Returns: dict {ticker: iv_desimal}
-    """
-    results: dict[str, Optional[float]] = {}
-    lock = threading.Lock()
-
-    def _worker(tkr):
-        iv = _fetch_atm_iv_yf(tkr, dte_target)
-        with lock:
-            results[tkr] = iv
-
-    threads = []
-    for tkr in tickers:
-        t = threading.Thread(target=_worker, args=(tkr,), daemon=True)
-        threads.append(t)
-        t.start()
-
-    for t in threads:
-        t.join(timeout=30)
-
-    return results
-
-
-# ═══════════════════════════════════════════════
-# IMPLIED CORRELATION CALCULATOR
-# ═══════════════════════════════════════════════
-
-def calc_implied_correlation(
-    index_iv: float,
-    constituent_ivs: dict[str, float],
-    weights: list[float],
-    constituents: list[str],
-) -> Optional[float]:
-    """
-    Hitung Implied Correlation rata-rata dari opsi index vs konstituen.
-
-    Formula (simplified):
-        ρ_implied = (σ²_idx - Σ wᵢ²σᵢ²) / ((Σ wᵢσᵢ)² - Σ wᵢ²σᵢ²)
-
-    Args:
-        index_iv         : IV index (desimal)
-        constituent_ivs  : dict {ticker: IV desimal}
-        weights          : list bobot konstituen (harus sum ≈ 1)
-        constituents     : list ticker konstituen (urutan sama dengan weights)
-
-    Returns:
-        ρ_implied clamped ke [0, 1], atau None jika data tidak cukup
-    """
-    # Kumpulkan hanya data yang valid
-    valid_data = []
-    for tkr, w in zip(constituents, weights):
-        iv = constituent_ivs.get(tkr)
-        if iv is not None and iv > 0.01:
-            valid_data.append((w, iv))
-
-    if len(valid_data) < 2:
-        return None
-
-    total_w = sum(w for w, _ in valid_data)
-    if total_w <= 0:
-        return None
-
-    # Normalisasi bobot
-    valid_data = [(w / total_w, iv) for w, iv in valid_data]
-
-    sigma_idx = index_iv
-    sigma_idx_sq = sigma_idx ** 2
-
-    # Σ wᵢ²σᵢ²
-    sum_wi2_si2 = sum(w**2 * iv**2 for w, iv in valid_data)
-
-    # (Σ wᵢσᵢ)²
-    sum_wi_si_sq = sum(w * iv for w, iv in valid_data) ** 2
-
-    denom = sum_wi_si_sq - sum_wi2_si2
-    if abs(denom) < 1e-10:
-        return None
-
-    rho = (sigma_idx_sq - sum_wi2_si2) / denom
-
-    # Clamp ke [0, 1] — korelasi tidak bisa negatif dalam konteks ini
-    return float(np.clip(rho, 0.0, 1.0))
-
-
-# ═══════════════════════════════════════════════
-# REALIZED CORRELATION CALCULATOR
-# ═══════════════════════════════════════════════
-
-def calc_realized_correlation(
-    index_ticker: str,
-    constituent_tickers: list[str],
-    weights: list[float],
-    window: int = 30,
-) -> Optional[float]:
-    """
-    Hitung Realized Correlation (bobot-tertimbang) dari return historis.
-    Menggunakan matriks korelasi dan mengambil rata-rata korelasi antar
-    konstituen yang dibobot.
-
-    Args:
-        index_ticker        : ticker index (tidak dipakai langsung, tapi untuk referensi)
-        constituent_tickers : list ticker konstituen
-        weights             : bobot konstituen
-        window              : jumlah hari historis
-
-    Returns:
-        ρ_realized float [0, 1], atau None jika fetch gagal
-    """
+        holdings = holdings_future.result(timeout=max(0, deadline-time.monotonic()))
+    except (OptionsDataError, TimeoutError) as exc:
+        holdings = {"rows": [], "coverage": 0, "holdings_asof": None, "retrieved_at": None,
+                    "source": "Yahoo Finance fund top holdings", "scope_hash": None,
+                    "cache": {"stale": False, "error": str(exc) or 'Holdings deadline exceeded.'}}
+        errors.append("Holdings: "+(str(exc) or 'Holdings deadline exceeded.'))
+    symbols = list(dict.fromkeys([req.etf]+[r["symbol"] for r in holdings["rows"]]+req.watchlist))
+    assets = {s: shared_assets[s] for s in symbols if shared_assets is not None and s in shared_assets}
+    futures = {pool.submit(load_asset, symbol, req, deadline, provider, now): symbol for symbol in symbols if symbol not in assets}
     try:
-        all_tickers = constituent_tickers
-        period = f"{max(window + 20, 60)}d"
-        data = yf.download(all_tickers, period=period, interval="1d",
-                           auto_adjust=True, progress=False)
-
-        if hasattr(data.columns, "levels"):
-            closes = data["Close"]
-        else:
-            closes = data
-
-        # Return log harian
-        returns = closes.pct_change().dropna()
-
-        # Ambil window terakhir
-        returns = returns.tail(window)
-
-        if returns.shape[0] < 10:
-            return None
-
-        # Filter kolom dengan data cukup
-        valid_cols = returns.columns[returns.notna().sum() > 5].tolist()
-        if len(valid_cols) < 2:
-            return None
-
-        returns_clean = returns[valid_cols].fillna(0)
-
-        # Matriks korelasi
-        corr_matrix = returns_clean.corr()
-
-        # Ambil bobot konstituen yang valid
-        valid_weights = []
-        for tkr, w in zip(constituent_tickers, weights):
-            if tkr in valid_cols:
-                valid_weights.append((tkr, w))
-
-        if len(valid_weights) < 2:
-            return None
-
-        total_w = sum(w for _, w in valid_weights)
-        if total_w <= 0:
-            return None
-        valid_weights = [(t, w / total_w) for t, w in valid_weights]
-
-        # Rata-rata korelasi berbobot antar pasang konstituen
-        numerator = 0.0
-        denominator = 0.0
-
-        for i, (ti, wi) in enumerate(valid_weights):
-            for j, (tj, wj) in enumerate(valid_weights):
-                if i >= j:
-                    continue
-                if ti in corr_matrix and tj in corr_matrix[ti]:
-                    r = corr_matrix.loc[ti, tj]
-                    if np.isfinite(r):
-                        w_pair = wi * wj
-                        numerator += w_pair * float(r)
-                        denominator += w_pair
-
-        if denominator <= 0:
-            return None
-
-        realized_corr = numerator / denominator
-        return float(np.clip(realized_corr, 0.0, 1.0))
-
-    except Exception:
-        return None
+        for future in as_completed(futures, timeout=max(0, deadline-time.monotonic())):
+            symbol = futures[future]
+            try:
+                assets[symbol] = future.result()
+            except Exception:
+                assets[symbol] = {"ticker": symbol, "bundle": None, "prices": None, "errors": ["Source unavailable."], "cache": {}}
+            if shared_assets is not None:
+                shared_assets[symbol] = assets[symbol]
+    except TimeoutError:
+        errors.append("Analysis reached 120-second deadline; incomplete tickers remain visible.")
+    finally:
+        for future in futures:
+            future.cancel()
+        pool.shutdown(wait=False, cancel_futures=True)
+    for symbol in symbols:
+        assets.setdefault(symbol, {"ticker": symbol, "bundle": None, "prices": None, "errors": ["Analysis deadline exceeded."], "cache": {}})
+    benchmark = assets[req.etf]
+    expiry, listed_nearest = choose_expiry(benchmark['bundle'], req, now)
+    weights = {r["symbol"]: r for r in holdings["rows"]}
+    rows = []
+    for symbol in symbols:
+        asset = assets[symbol]
+        pair = atm_pair(asset["bundle"], expiry, req, now, context)
+        rv = realized_vol(asset["prices"], req.lookback) if asset["prices"] is not None else {"rv": None, "rv_samples": 0, "price_asof": None}
+        metrics = relative_metrics(benchmark["prices"], asset["prices"], req.lookback) if benchmark["prices"] is not None and asset["prices"] is not None else {"beta": None, "correlation": None, "samples": 0}
+        reasons = pair.pop("reasons")+asset["errors"]
+        if rv["rv"] is None:
+            reasons.append("RV requires a complete lookback of consecutive session returns.")
+        stale = any(c["stale"] for c in asset["cache"].values())
+        if stale:
+            reasons.append("Source cache is stale; refresh failed.")
+        if symbol in weights and holdings['cache']['stale']:
+            reasons.append('Holdings cache is stale; refresh failed.')
+        row = {"ticker": symbol, "name": weights.get(symbol, {}).get("name", symbol),
+               "weight": weights.get(symbol, {}).get("weight"), "is_holding": symbol in weights,
+               "spot": asset["bundle"]["spot"] if asset["bundle"] else None,
+               "expiry": expiry, "dte": (datetime.fromisoformat(expiry).date()-now.astimezone(NY).date()).days if expiry else None,
+               **pair, **rv, "beta": metrics["beta"], "correlation": metrics["correlation"], "paired_samples": metrics["samples"],
+               "iv_rv_gap": pair["atm_iv"]-rv["rv"] if pair["atm_iv"] is not None and rv["rv"] is not None else None,
+               "eligible": not reasons, "reasons": list(dict.fromkeys(reasons)), "errors": asset["errors"],
+               "cache": asset["cache"], "provenance": asset["bundle"]["provenance"] if asset["bundle"] else None}
+        rows.append(row)
+    candidates = [r for r in rows if r["ticker"] != req.etf]
+    basket = [r for r in candidates if r["is_holding"] and r["eligible"]]
+    basket_weight = sum(r["weight"] for r in basket)
+    basket_iv = sum(r["weight"]*r["atm_iv"] for r in basket)/basket_weight if basket_weight else None
+    result = {"version": 2, "timestamp": now.isoformat(), "scope": {**scope, "holdings_hash": holdings["scope_hash"]},
+              "session": context, "expiry": expiry, "expiry_selection": {'listed_nearest': listed_nearest,
+                  'reason': 'Nearest listed ETF expiry with a native-IV ATM call/put pair; missing pairs are skipped, never substituted.'}, "holdings": holdings,
+              "benchmark": rows[0], "candidates": candidates, "rankings": rankings(candidates),
+              "summary": {"selected_basket_iv": basket_iv, "iv_weight_coverage": basket_weight,
+                  "eligible_candidates": sum(r["eligible"] for r in candidates), "candidate_count": len(candidates),
+                  "selected_basket_realized_correlation": selected_basket_correlation(holdings["rows"], assets, req.lookback),
+                  "implied_correlation": None, "signal": None, "trade_blueprint": None, "unavailable_reason": PARTIAL_REASON},
+              "correlation_matrix": correlation_matrix(assets, req.lookback),
+              "provider": provider, "errors": errors, "quality": "partial_basket",
+              "stale": bool(holdings["cache"]["stale"] or any(any(c["stale"] for c in a["cache"].values()) for a in assets.values()))}
+    return result
 
 
-# ═══════════════════════════════════════════════
-# SPREAD & SIGNAL GENERATOR
-# ═══════════════════════════════════════════════
-
-def calc_dispersion_spread(
-    implied_corr: Optional[float],
-    realized_corr: Optional[float],
-) -> Optional[float]:
-    """
-    Hitung Dispersion Spread = ρ_implied - ρ_realized.
-    Positif → Index vol relative overpriced (peluang Short Dispersion).
-    Negatif → Index vol relative underpriced (peluang Long Dispersion).
-    """
-    if implied_corr is None or realized_corr is None:
-        return None
-    return float(implied_corr - realized_corr)
-
-
-def generate_dispersion_signal(
-    spread: Optional[float],
-    implied_corr: Optional[float],
-    realized_corr: Optional[float],
-    index_iv: Optional[float],
-    constituent_ivs: dict[str, Optional[float]],
-    index_ticker: str,
-    constituents: list[str],
-    weights: list[float],
-) -> dict:
-    """
-    Buat sinyal lengkap Dispersion Trading beserta trade blueprint.
-
-    Returns:
-        dict dengan signal, spread_zscore (approx), tesis, dan blueprint trade.
-    """
-    if spread is None:
-        return {
-            "signal": "NO_DATA",
-            "signal_strength": 0,
-            "spread": None,
-            "implied_corr": implied_corr,
-            "realized_corr": realized_corr,
-            "description": "Data tidak cukup untuk menghasilkan sinyal.",
-            "trade_blueprint": None,
-        }
-
-    # Threshold sinyal (bisa dikalibrasi lebih lanjut dengan history)
-    if spread >= 0.15:
-        signal = "SHORT_DISPERSION"
-        strength = min(100, int((spread / 0.30) * 100))
-        desc = (
-            f"Implied Correlation ({implied_corr:.1%}) jauh di atas Realized "
-            f"Correlation ({realized_corr:.1%}). Pasar opsi memprice-in korelasi "
-            f"yang berlebihan → {index_ticker} Index Vol OVERPRICED relatif terhadap konstituen."
-        )
-        blueprint = _build_short_blueprint(index_ticker, constituents, weights,
-                                           constituent_ivs, index_iv, spread)
-    elif spread <= -0.10:
-        signal = "LONG_DISPERSION"
-        strength = min(100, int((abs(spread) / 0.25) * 100))
-        desc = (
-            f"Implied Correlation ({implied_corr:.1%}) jauh di bawah Realized "
-            f"Correlation ({realized_corr:.1%}). Pasar opsi meremehkan risiko sistemik → "
-            f"{index_ticker} Index Vol UNDERPRICED relatif terhadap konstituen."
-        )
-        blueprint = _build_long_blueprint(index_ticker, constituents, weights,
-                                          constituent_ivs, index_iv, spread)
+def smile(row, now=None):
+    points = row["smile_points"]
+    dte = row["dte"]
+    if not dte or not row["spot"]:
+        fit = {"params": None, "rmse": None, "fit_quality": "INSUFFICIENT_DATA", "is_arbitrage_free": None, "n_points": 0}
+        curve = []
     else:
-        signal = "NEUTRAL"
-        strength = 0
-        desc = (
-            f"Spread korelasi ({spread:+.2%}) berada dalam batas normal. "
-            f"Implied vs Realized Correlation tidak menunjukkan mispricing yang signifikan."
-        )
-        blueprint = None
-
-    return {
-        "signal": signal,
-        "signal_strength": strength,
-        "spread": float(spread),
-        "spread_pct": round(spread * 100, 2),
-        "implied_corr": implied_corr,
-        "realized_corr": realized_corr,
-        "description": desc,
-        "trade_blueprint": blueprint,
-    }
-
-
-def _build_short_blueprint(index_ticker, constituents, weights, constituent_ivs,
-                            index_iv, spread) -> dict:
-    """Blueprint untuk SHORT Dispersion (short index vol, long single-stock vol)."""
-    legs = []
-    for tkr, w in zip(constituents, weights):
-        iv = constituent_ivs.get(tkr)
-        if iv:
-            legs.append({
-                "ticker": tkr,
-                "action": "BUY",
-                "instrument": "30DTE ATM Straddle",
-                "weight": round(w, 3),
-                "atm_iv": round(iv * 100, 1),
-                "rationale": "Long vol konstituen individu",
-            })
-    return {
-        "strategy": "Short Dispersion",
-        "index_leg": {
-            "ticker": index_ticker,
-            "action": "SELL",
-            "instrument": "30DTE ATM Straddle",
-            "atm_iv": round((index_iv or 0) * 100, 1),
-            "rationale": "Short index vol yang overpriced",
-        },
-        "constituent_legs": legs,
-        "profit_condition": "Saham-saham konstituen bergerak liar (disperse) tapi TIDAK searah → Index diam, Single-stocks volatile",
-        "risk": "Systematic event (crash/rally bersamaan) → semua bergerak searah = loss",
-        "spread_edge": f"{spread:.1%}",
-    }
-
-
-def _build_long_blueprint(index_ticker, constituents, weights, constituent_ivs,
-                           index_iv, spread) -> dict:
-    """Blueprint untuk LONG Dispersion (long index vol, short single-stock vol)."""
-    legs = []
-    for tkr, w in zip(constituents, weights):
-        iv = constituent_ivs.get(tkr)
-        if iv:
-            legs.append({
-                "ticker": tkr,
-                "action": "SELL",
-                "instrument": "30DTE ATM Straddle",
-                "weight": round(w, 3),
-                "atm_iv": round(iv * 100, 1),
-                "rationale": "Short vol konstituen (collect premium)",
-            })
-    return {
-        "strategy": "Long Dispersion",
-        "index_leg": {
-            "ticker": index_ticker,
-            "action": "BUY",
-            "instrument": "30DTE ATM Straddle",
-            "atm_iv": round((index_iv or 0) * 100, 1),
-            "rationale": "Long index vol yang underpriced",
-        },
-        "constituent_legs": legs,
-        "profit_condition": "Market crash/rally sistemik → semua saham bergerak searah = Index vol meledak",
-        "risk": "Saham-saham tetap disperse tanpa korelasi → Index diam = loss",
-        "spread_edge": f"{abs(spread):.1%}",
-    }
+        by_strike = {}
+        for p in points:
+            # Keep both native call/put observations visible; fit the OTM side.
+            otm = (p["type"] == "put" and p["strike"] <= row["spot"]) or (p["type"] == "call" and p["strike"] >= row["spot"])
+            if otm:
+                by_strike[p["strike"]] = p["market_iv"]/100
+        strikes = np.array(sorted(by_strike), dtype=float)
+        fit = fit_svi(strikes, np.array([by_strike[k] for k in strikes]), row["spot"], dte/365)
+        curve = generate_svi_curve(fit["params"], row["spot"], dte/365,
+            strike_bounds=(float(strikes.min()), float(strikes.max()))) if fit["params"] else []
+    return {"version": 2, "timestamp": (now or datetime.now(timezone.utc)).isoformat(), "ticker": row["ticker"],
+            "spot": row["spot"], "expiry": row["expiry"], "dte": dte, "T": dte/365 if dte else None,
+            **fit, "butterfly_check": fit["is_arbitrage_free"], "market_points": points,
+            "n_market_points": len(points), "curve_points": curve, "provenance": row["provenance"],
+            "assumptions": "Raw SVI, forward approximated by spot (zero carry); calendar DTE/365. Grid butterfly check only; no calendar-arbitrage guarantee."}

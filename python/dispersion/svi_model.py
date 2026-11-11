@@ -57,9 +57,10 @@ def svi_iv(k: np.ndarray, T: float, a: float, b: float, rho: float,
     w = IV² × T  →  IV = sqrt(w / T)
     """
     w = svi_variance(k, a, b, rho, m, sigma)
-    # Clamp agar tidak negatif (numerical safety)
-    w = np.maximum(w, 1e-10)
-    return np.sqrt(w / T)
+    if not np.isfinite(T) or T <= 0:
+        return np.full_like(np.asarray(k, dtype=float), np.nan)
+    with np.errstate(invalid='ignore'):
+        return np.sqrt(np.where(np.isfinite(w) & (w > 0), w / T, np.nan))
 
 
 # ═══════════════════════════════════════════════
@@ -73,10 +74,13 @@ def check_butterfly_free(k_grid: np.ndarray, a: float, b: float,
     g(k) = (1 - k·w'/2w)² - (w'/2)²·(1/4 + 1/w) + w''/2 ≥ 0
     (Pendekatan sederhana via finite differences)
     """
-    dk = k_grid[1] - k_grid[0] if len(k_grid) > 1 else 0.01
+    if len(k_grid) < 3 or not np.all(np.diff(k_grid) > 0):
+        return False
     w = svi_variance(k_grid, a, b, rho, m, sigma)
-    dw = np.gradient(w, dk)
-    d2w = np.gradient(dw, dk)
+    if not np.all(np.isfinite(w)) or np.any(w <= 0):
+        return False
+    dw = np.gradient(w, k_grid)
+    d2w = np.gradient(dw, k_grid)
 
     with np.errstate(divide="ignore", invalid="ignore"):
         g = (1 - k_grid * dw / (2 * w)) ** 2 - (dw / 2) ** 2 * (1 / 4 + 1 / w) + d2w / 2
@@ -113,10 +117,12 @@ def fit_svi(
     if forward is None:
         forward = spot  # Pendekatan: abaikan carry cost
 
-    # Filter: hapus IV yang tidak valid (nol, nan, negatif)
-    valid_mask = (ivs > 0.01) & (ivs < 5.0) & np.isfinite(ivs) & np.isfinite(strikes)
-    if valid_mask.sum() < 4:
-        return _fallback_params(strikes, ivs, T)
+    strikes, ivs = np.asarray(strikes, dtype=float), np.asarray(ivs, dtype=float)
+    if strikes.shape != ivs.shape or not np.isfinite(forward) or forward <= 0 or not np.isfinite(T) or T <= 0:
+        return _failed_fit(0, 'INVALID_INPUT')
+    valid_mask = (ivs >= 0.01) & (ivs <= 5.0) & np.isfinite(ivs) & np.isfinite(strikes) & (strikes > 0)
+    if np.unique(strikes[valid_mask]).size < 5:
+        return _failed_fit(int(valid_mask.sum()), 'INSUFFICIENT_DATA')
 
     strikes_clean = strikes[valid_mask]
     ivs_clean = ivs[valid_mask]
@@ -131,7 +137,12 @@ def fit_svi(
     if weights is None:
         weights_clean = 1.0 / (ivs_clean + 1e-6)
     else:
+        weights = np.asarray(weights, dtype=float)
+        if weights.shape != strikes.shape:
+            return _failed_fit(0, 'INVALID_INPUT')
         weights_clean = weights[valid_mask]
+        if not np.all(np.isfinite(weights_clean)) or np.any(weights_clean < 0) or weights_clean.sum() <= 0:
+            return _failed_fit(0, 'INVALID_INPUT')
     weights_clean = weights_clean / weights_clean.sum()
 
     def objective(params):
@@ -171,14 +182,17 @@ def fit_svi(
             objective, bounds,
             maxiter=500, tol=1e-10, seed=42, workers=1,
         )
-        if result_de.fun < result.fun:
+        if result_de.success and (not result.success or result_de.fun < result.fun):
             result = result_de
 
+    if not result.success or not np.isfinite(result.fun) or not np.all(np.isfinite(result.x)):
+        return _failed_fit(int(valid_mask.sum()), 'FAILED')
     a, b, rho, m, sigma = result.x
 
     # Hitung RMSE dalam satuan IV (lebih intuitif)
     w_fitted = svi_variance(k, a, b, rho, m, sigma)
-    w_fitted = np.maximum(w_fitted, 1e-10)
+    if not np.all(np.isfinite(w_fitted)) or np.any(w_fitted <= 0):
+        return _failed_fit(int(valid_mask.sum()), 'FAILED')
     iv_fitted = np.sqrt(w_fitted / T)
     rmse = float(np.sqrt(np.mean((iv_fitted - ivs_clean) ** 2)))
 
@@ -201,16 +215,14 @@ def fit_svi(
     }
 
 
-def _fallback_params(strikes, ivs, T):
-    """Fallback jika data tidak cukup untuk fitting."""
-    avg_iv = float(np.nanmean(ivs)) if len(ivs) > 0 else 0.2
-    a = avg_iv ** 2 * T
+def _failed_fit(n_points, quality):
+    """An unavailable fit has no parameters and can never generate a synthetic curve."""
     return {
-        "params": {"a": a, "b": 0.05, "rho": -0.5, "m": 0.0, "sigma": 0.3},
-        "rmse": 999.0,
-        "is_arbitrage_free": False,
-        "fit_quality": "INSUFFICIENT_DATA",
-        "n_points": 0,
+        "params": None,
+        "rmse": None,
+        "is_arbitrage_free": None,
+        "fit_quality": quality,
+        "n_points": n_points,
     }
 
 
@@ -236,6 +248,7 @@ def generate_svi_curve(
     forward: Optional[float] = None,
     n_points: int = 100,
     moneyness_range: float = 0.20,
+    strike_bounds: Optional[tuple] = None,
 ) -> list[dict]:
     """
     Menghasilkan titik-titik kurva SVI untuk divisualisasikan di chart.
@@ -243,6 +256,8 @@ def generate_svi_curve(
     Returns:
         list of {"strike": K, "svi_iv": iv_pct}
     """
+    if not params or T <= 0 or spot <= 0:
+        return []
     if forward is None:
         forward = spot
 
@@ -252,6 +267,8 @@ def generate_svi_curve(
 
     k_min = np.log(1 - moneyness_range)
     k_max = np.log(1 + moneyness_range)
+    if strike_bounds is not None:
+        k_min, k_max = np.log(np.asarray(strike_bounds) / forward)
     k_grid = np.linspace(k_min, k_max, n_points)
     iv_grid = svi_iv(k_grid, T, a, b, rho, m, sigma)
 

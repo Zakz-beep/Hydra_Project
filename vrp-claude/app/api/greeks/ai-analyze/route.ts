@@ -127,8 +127,11 @@ function buildGreeksPrompt({
   }
 
   if (expectedMoveData) {
-    const em = expectedMoveData as { em_1d: number; annualized_iv: number; overextension: number; overextension_regime: string; actual_move_pct: number; range_utilization: number; spot: number };
-    prompt += `\n### EXPECTED MOVE\n- EM 1D: ±${em.em_1d?.toFixed(2)} (±${((em.em_1d / (em.spot || 1)) * 100).toFixed(2)}%)\n- Ann. IV: ${(em.annualized_iv * 100).toFixed(1)}%\n- Overextension: ${em.overextension?.toFixed(1)}% (${em.overextension_regime})\n- Actual Move: ${em.actual_move_pct?.toFixed(2)}%\n- Range Util: ${(em.range_utilization * 100).toFixed(0)}%\n`;
+    const em = expectedMoveData as { em_1d: number | null; annualized_iv: number | null; overextension: number | null; overextension_regime: string | null; actual_move_pct: number | null; range_utilization: number | null; spot: number };
+    const value = (n: number | null, digits = 2) => n != null && Number.isFinite(n) ? n.toFixed(digits) : "unavailable";
+    const movePct = em.em_1d != null && em.spot > 0 ? em.em_1d / em.spot * 100 : null;
+    const rangePct = em.range_utilization != null ? em.range_utilization * 100 : null;
+    prompt += `\n### EXPECTED MOVE\n- EM 1D: ${em.em_1d == null ? "unavailable" : `±$${value(em.em_1d)}`} (${movePct == null ? "unavailable" : `±${value(movePct)}%`})\n- Ann. IV: ${em.annualized_iv == null ? "unavailable" : `${value(em.annualized_iv, 1)}%`}\n- Overextension: ${em.overextension == null ? "unavailable" : `${value(em.overextension, 2)}× 1D EM`} (${em.overextension_regime ?? "unavailable"})\n- Actual Move: ${em.actual_move_pct == null ? "unavailable" : `${value(em.actual_move_pct)}%`}\n- Range Util: ${rangePct == null ? "unavailable" : `${value(rangePct, 0)}%`}\n`;
   }
 
   prompt += `\n---\n## TUGAS ANALISIS\n\nBerikan analisis komprehensif dan keputusan trading yang jelas:\n\n1. **Konteks Market Structure**: Apa yang data Greeks ceritakan tentang posisi dealer?\n2. **Key Levels**: Level support/resistance paling kritis berdasarkan gamma?\n3. **Potensi Price Action**: Ke mana harga berpotensi bergerak 1-5 hari ke depan?\n4. **Catalyst & Risk**: Faktor apa yang bisa memicu pergerakan besar?\n5. **KEPUTUSAN TRADING**:\n   - **Bias:** [BULLISH / BEARISH / NEUTRAL]\n   - **Action:** [LONG / SHORT / WAIT / HEDGE]\n   - **Entry Zone:** [level harga]\n   - **Target:** [profit taking]\n   - **Stop:** [invalidasi]\n   - **Conviction:** [LOW / MEDIUM / HIGH]\n\nJadilah spesifik, gunakan angka dari data, berikan reasoning yang jelas.`;

@@ -1,5 +1,20 @@
 # MarketData historical Greeks lab
 
+**Bayesian Pattern Lab** is a separate local-only History workspace for EOD event
+studies, posterior comparisons and prequential evaluation. See
+[Bayesian methodology](bayesian-history.md). It does not deploy a live Alpaca model
+or calculate options strategy P&L.
+
+**Options Strategy Lab** adds editable options legs, strategy comparison, scenario payoff curves and archived quote P&L. See [strategy methodology](options-strategy-history.md); its manual hypothetical EOD entry is separate from the GEX signal backtest below.
+
+Its optional rolling Monte Carlo view uses only the local archive to test
+model-conditioned P&L distribution calibration against later exact-contract marks.
+See [Monte Carlo methodology](options-monte-carlo-backtest.md). It never imports
+automatically, fills gaps, rolls contracts or converts overlapping forecasts into
+an equity backtest.
+
+The replay includes a separate **BSM vs Heston** tab with explicit local calibration and model selection. Read [Heston GEX methodology](heston-gex.md) for its shared inventory, numerical checks and fit limitations. Existing BSM backtests and surfaces retain their model.
+
 The Greeks → **History** or **Backtest** → **MarketData · EOD history**. The existing Alpaca/current-feed archive and legacy Yahoo history remain separate choices. This feature does not replace the live Alpaca surfaces or contract stream.
 
 ## Configuration and workflow
@@ -77,3 +92,21 @@ All routes use `/api/greeks/marketdata` through the existing Next.js proxy and G
 Run `python -m unittest test_marketdata_history test_greeks_levels test_alpaca_options test_options_workspace`, TypeScript checks, production build and browser UI verification. Unit fixtures must stay in tests/temporary databases and must never populate the user's real archive. The first live import still needs a configured token and successful account entitlement check.
 
 Official sources: [historical option chains](https://www.marketdata.app/docs/api/options/chain/), [stock candles](https://www.marketdata.app/docs/api/stocks/candles/), [timestamps](https://www.marketdata.app/docs/api/dates-and-times/), [authentication](https://www.marketdata.app/docs/api/authentication/).
+
+## History price workspace
+
+The MarketData History workspace uses Lightweight Charts v5 for archived daily OHLCV, local weekly/monthly aggregation and explicitly loaded Alpaca intraday underlying prices. Bar interval and date range are separate. Intraday defaults to five-minute bars over the last five exchange sessions in the analysis range and the configured stock feed. Editing interval, range or feed leaves the last loaded prices visibly stale until Load prices or Refresh from Alpaca succeeds. IEX/SIP entitlement errors never trigger a feed switch.
+
+`/analysis` includes `price_bars` with price capture times and `session_calendar` with exact XNYS open/close, previous and next session dates. It includes only prices in the analysis range, excluding the next-session price used by backtest. Daily/weekly/monthly timestamps are UTC date anchors for session labels, not a provider intraday bar time. Intraday timestamps retain their original UTC identities; ET/UTC/WIB only changes labels.
+
+Intraday walls and flip are frozen from the **exact previous session** EOD in the analysis result. Missing prior snapshots leave overlays and Greeks unavailable; no earlier snapshot or current-session EOD is substituted. Daily clicks open that day's replay; aggregate clicks use the final session of the period. Intraday clicks select the exact previous EOD. Price charts remain usable without chain coverage. Exposure timeline is separately labeled as full-analysis EOD observations, including GEX/Vanna/Charm/OI-weighted IV; it does not become intraday Greeks.
+
+Weekly/monthly OHLC uses observed archive bars and marks clipped periods or missing sessions as partial, accounting for exchange holidays through adjacent session dates. Unknown volume stays null. Missing daily/intraday bars are whitespace; line/overlay segments break at gaps. SMA20/50 requires contiguous complete observed bars and restarts after a gap/partial period. No interpolation or synthetic price/volume is used.
+
+Playback and the scrubber display complete loaded bars; they do not imply the close was known at the bar's start. PNG includes source/feed/interval, capture, timezone and active level-reference date. CSV includes per-bar UTC timestamp, source/feed/interval, capture and level reference plus partial-period flags. Exports follow the visible playback prefix. Native fullscreen, pan/zoom, OHLCV crosshair, candles/line, volume and local fit/reset do not request data.
+
+Verification: `node --test tests/history-prices.test.cjs`, `node tests/history-prices.browser.cjs`, and `python -m unittest test_alpaca_history test_marketdata_history`, plus TypeScript/build checks. Provider/browser fixtures are isolated from real archives and caches.
+
+## Separate Alpaca price-history provider
+
+The History dataset selector also offers **Alpaca History · prices & volume**. It supports exact-contract native OHLC/volume, expired-contract discovery, price comparison, bar replay and exports with its own local query cache. It does not substitute current Alpaca OI/Greeks into MarketData research, and is not a GEX/strategy backtest provider. See [Alpaca History](alpaca-history.md).

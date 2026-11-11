@@ -33,7 +33,7 @@ const RiskDashboardLayout = dynamic(() => import("./components/risk/RiskDashboar
 const DCCDashboard = dynamic(() => import("./components/dcc/DCCDashboard"), { loading: () => <div role="status" className="rounded-lg border border-slate-800 p-8 text-sm text-slate-400">Opening workspace…</div> });
 const VolatilityDashboard = dynamic(() => import("./components/volatility/VolatilityDashboard"), { loading: () => <div role="status" className="rounded-lg border border-slate-800 p-8 text-sm text-slate-400">Opening workspace…</div> });
 const RegimeDashboard = dynamic(() => import("./components/regime/RegimeDashboard"), { loading: () => <div role="status" className="rounded-lg border border-slate-800 p-8 text-sm text-slate-400">Opening workspace…</div> });
-const TerminalChartPage = dynamic(() => import("./components/bloomberg/TerminalChartPage"), { loading: () => <div role="status" className="rounded-lg border border-slate-800 p-8 text-sm text-slate-400">Opening workspace…</div> });
+const SuperchartsHome = dynamic(() => import("./components/supercharts/SuperchartsHome"), { loading: () => <div role="status" className="rounded-lg border border-slate-800 p-8 text-sm text-slate-400">Opening Supercharts…</div> });
 const DispersionDashboard = dynamic(() => import("./components/dispersion/DispersionDashboard"), { loading: () => <div role="status" className="rounded-lg border border-slate-800 p-8 text-sm text-slate-400">Opening workspace…</div> });
 const DecisionTreeDashboard = dynamic(() => import("./components/DecisionTreeDashboard"), { loading: () => <div role="status" className="rounded-lg border border-slate-800 p-8 text-sm text-slate-400">Opening workspace…</div> });
 const AgentHubDashboard = dynamic(() => import("./components/agent/AgentHubDashboard"), { loading: () => <div role="status" className="rounded-lg border border-slate-800 p-8 text-sm text-slate-400">Opening workspace…</div> });
@@ -47,6 +47,7 @@ const OnChainDashboard = dynamic(() => import("./components/crypto/OnChainDashbo
 const HRPSizer = dynamic(() => import("./components/lwc/tools/HRPSizer"), { loading: () => <div role="status" className="rounded-lg border border-slate-800 p-8 text-sm text-slate-400">Opening workspace…</div> });
 
 const MacroDashboard = dynamic(() => import("./components/macro/MacroDashboard"), { loading: () => <div role="status" className="p-8 text-slate-400">Opening Macro Research…</div> });
+const InsiderDashboard = dynamic(() => import("./components/insider/InsiderDashboard"), { loading: () => <div role="status" className="p-8 text-slate-400">Opening Insider Activity…</div> });
 const POLL_INTERVAL = 15_000; // 15 detik
 
 export default function Dashboard() {
@@ -181,7 +182,7 @@ export default function Dashboard() {
         currentCommand={nav.currentCommand} onToggleFavorite={nav.toggleFavorite} onClearRecent={nav.clearRecent} onRefresh={nav.refresh}
       />
 
-      <div className="flex-1 max-w-7xl w-full mx-auto p-3 md:p-6 space-y-3">
+      <div className={nav.activePage === "gp" ? "flex-1 w-full bg-black" : "flex-1 max-w-7xl w-full mx-auto p-3 md:p-6 space-y-3"}>
         {nav.activePage === "vrp" && <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
           <nav aria-label="VRP sections" className="flex max-w-full gap-1 overflow-x-auto text-xs">
             {(["overview", "rv_engine", "history", "backtest", "signals"] as const).map(t => <button key={t} onClick={() => setVrpTab(t)} aria-current={vrpTab === t ? "page" : undefined} className={`whitespace-nowrap rounded-md px-3 py-2 transition-colors ${vrpTab === t ? "bg-slate-700/50 text-amber-200" : "text-slate-400 hover:bg-slate-800 hover:text-white"}`}>{t === "rv_engine" ? "RV Engine" : t[0].toUpperCase() + t.slice(1)}</button>)}
@@ -199,6 +200,7 @@ export default function Dashboard() {
 
         {nav.ready && <>
         {nav.activePage === "macro" && <MacroDashboard key={`macro-${nav.executionTimestamp}`} />}
+        {nav.activePage === "insider" && <InsiderDashboard key={`insider-${nav.activeTicker}-${nav.executionTimestamp}`} ticker={nav.activeTicker} onTickerChange={nav.setTicker} />}
         {nav.activePage === "agent-center" && <AgentCenter key={`agent-center-${nav.executionTimestamp}`} />}
         {/* 1. VRP CORE PAGE */}
         {nav.activePage === "vrp" && (
@@ -320,7 +322,7 @@ export default function Dashboard() {
         {/* 2. CHART STUDIO / PRO TERMINAL (LIGHTWEIGHT CHARTS + WATERMARK + HD EXPORT) */}
         {nav.activePage === "gp" && (
           <div className="space-y-4">
-            <TerminalChartPage key={nav.executionTimestamp} ticker={nav.activeTicker} onTickerChange={nav.setTicker} />
+            <SuperchartsHome key={nav.executionTimestamp} ticker={nav.activeTicker} onNavigate={nav.switchPage} />
           </div>
         )}
 

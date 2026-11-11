@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchGreeks, GreeksSnapshot } from "../../lib/greeks";
 
-export function useGreeksSnapshot(ticker: string) {
+export function useGreeksSnapshot(ticker: string, forceAutoRefresh = false) {
   const [data, setData] = useState<GreeksSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -46,10 +46,10 @@ export function useGreeksSnapshot(ticker: string) {
   useEffect(() => {
     if (!autoRefresh) return;
     const timer = setInterval(() => {
-      if (!document.hidden && !request.current) void refresh();
+      if (!document.hidden && !request.current) void refresh(forceAutoRefresh);
     }, 15_000);
     return () => clearInterval(timer);
-  }, [autoRefresh, refresh]);
+  }, [autoRefresh, refresh, forceAutoRefresh]);
 
   // Also guard the render between a ticker change and effect cleanup.
   return { data: data?.ticker.toUpperCase() === ticker.toUpperCase() ? data : null, error, loading, autoRefresh, setAutoRefresh, lastChecked, refresh };

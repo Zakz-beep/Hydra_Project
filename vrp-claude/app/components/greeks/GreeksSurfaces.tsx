@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer, ReferenceLine, Legend } from 'recharts';
 import type { GreeksSnapshot } from '../../lib/greeks';
 import { bucketExpiries, expiryLabel, expiryWeekday, surfaceScope } from '../../lib/optionExpiries';
-import { collectExpirySmiles } from '../../lib/volatilitySurface';
+import { collectExpirySmiles, IvQualityMode, screenLiveIvInput } from '../../lib/volatilitySurface';
 import VolatilityTermStructure from './VolatilityTermStructure';
 
 type LevelData={ticker:string;timestamp:string;expiries:string[];contracts:number;call_wall:number|null;put_wall:number|null;gamma_flip:number|null;max_pain:number|null;basis:string;profile:{strike:number;call:number;put:number;net:number;vanna:number;charm:number}[];by_actual_expiry:{expiry:string;contracts:number;max_pain:number|null}[]};
@@ -22,12 +22,19 @@ function LevelLabel({viewBox,value,fill,lane=0}:{viewBox?:{x:number;y:number};va
 
 export default function GreeksSurfaces({data}:{data:GreeksSnapshot}) {
   const [bucket,setBucket]=useState('all'),[weekday,setWeekday]=useState('all'),[expiry,setExpiry]=useState('all'),[near,setNear]=useState(true);
+  const [ivQuality,setIvQuality]=useState<IvQualityMode>('screened');
   const [levels,setLevels]=useState<LevelData|null>(null),[error,setError]=useState(''),[retry,setRetry]=useState(0);
   const dates=useMemo(()=>bucketExpiries(data,bucket),[data,bucket]);
   const choices=dates.filter(e=>weekday==='all'||expiryWeekday(e)===weekday);
   const selected=choices.filter(e=>expiry==='all'||e===expiry);
   const scopeKey=selected.join(',');
   const scoped=useMemo(()=>surfaceScope(data,scopeKey?scopeKey.split(','):[]),[data,scopeKey]);
+  const quality=useMemo(()=>screenLiveIvInput(scoped,ivQuality),[scoped,ivQuality]);
+  const quoteTime=Date.parse(data.provenance?.quote_newest||'');
+  const spotTime=Date.parse(data.provenance?.spot_timestamp||'');
+  const spotQuoteGap=Number.isFinite(quoteTime)&&Number.isFinite(spotTime)?Math.round((spotTime-quoteTime)/60_000):null;
+  const retrievedTime=Date.parse(data.provenance?.retrieved_at||'');
+  const quoteAgeAtCapture=Number.isFinite(quoteTime)&&Number.isFinite(retrievedTime)?Math.max(0,Math.round((retrievedTime-quoteTime)/60_000)):null;
   useEffect(()=>{
     setLevels(null);setError('');
     if(!scopeKey)return;
@@ -44,7 +51,7 @@ export default function GreeksSurfaces({data}:{data:GreeksSnapshot}) {
   const flipLabel=gammaFlip!=null?price(gammaFlip):current||hasSnapshotFlip?'No crossing':error?'Unavailable':'Calculating…';
   const profile=current?.profile.filter(r=>!near||Math.abs(r.strike/data.spot-1)<=.15).map(r=>({...r,absolute:r.call-r.put}))||[];
   const totals=current?.profile.reduce((a,r)=>({call:a.call+r.call,put:a.put+r.put,net:a.net+r.net}),{call:0,put:0,net:0});
-  const smiles=useMemo(()=>collectExpirySmiles(scoped,'all',10),[scoped]);
+  const smiles=useMemo(()=>collectExpirySmiles(quality.input,'all',10),[quality.input]);
   const skew=useMemo(()=>{
     const map=new Map<number,Record<string,number|null>>();
     for(const smile of smiles)for(const p of smile.points){
@@ -55,6 +62,7 @@ export default function GreeksSurfaces({data}:{data:GreeksSnapshot}) {
     return Array.from(map.values()).sort((a,b)=>Number(a.strike)-Number(b.strike));
   },[smiles,data.spot,near]);
   const scopeText=`${bucket==='all'?'All DTE':`${bucket} DTE bucket`} · ${weekday==='all'?'All weekdays':weekday} · ${selected.length} expiries`;
+  const todayListed=!!data.provenance?.asof_date&&!!data.provenance.listed_expiries?.includes(data.provenance.asof_date);
   const levelsInChart=[{name:'Gamma flip',value:gammaFlip,color:'#22d3ee'}, {name:'Call wall',value:current?.call_wall,color:'#34d399'}, {name:'Put wall',value:current?.put_wall,color:'#fb7185'}, {name:'Max pain',value:current?.max_pain,color:'#fbbf24'}];
   const domainValues=[...profile.map(r=>r.strike),data.spot,...levelsInChart.flatMap(l=>l.value!=null?[l.value]:[])];
   const min=Math.min(...domainValues),max=Math.max(...domainValues),pad=Math.max((max-min)*.07,data.spot*.005);
@@ -70,7 +78,14 @@ export default function GreeksSurfaces({data}:{data:GreeksSnapshot}) {
         <span className="text-[10px] text-zinc-500" role="status">{scopeText} · {current?`${current.contracts} contracts`:selected.length?'Loading levels…':'No eligible contracts'}</span>
       </div>
     </div>
-    {!selected.length?<div className={`${panel} space-y-2 text-xs text-amber-200`}><p>No eligible contracts for {scopeText}.</p><p className="text-zinc-400">DTE and weekday filters are combined. Try All Expiries or another weekday. 0DTE remains unavailable when the feed has no eligible same-day IV/OI.</p></div>:<>
+    <div className="rounded-xl border border-zinc-800/60 bg-zinc-900/50 px-4 py-3 text-[11px] text-zinc-300" aria-label="IV surface data quality">
+      <div className="flex flex-wrap items-center justify-between gap-3"><div><strong className="text-cyan-200">IV data quality</strong><p className="mt-1 text-zinc-400">Only IV charts use this filter. GEX, walls and gamma flip use the original eligible chain.</p></div><div className="flex rounded-lg border border-zinc-700 bg-zinc-950 p-1" role="group" aria-label="IV quote quality mode">{(['screened','raw'] as const).map(mode=><button key={mode} aria-pressed={ivQuality===mode} onClick={()=>setIvQuality(mode)} className={`rounded px-3 py-1.5 font-mono focus-visible:outline focus-visible:outline-cyan-400 ${ivQuality===mode?'bg-cyan-900/50 text-cyan-200':'text-zinc-400 hover:text-zinc-100'}`}>{mode==='screened'?'Screened':'Raw'}</button>)}</div></div>
+      <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 font-mono text-zinc-400"><span>Option quote: {data.provenance?.quote_newest||'Unknown'}</span><span>Spot: {data.provenance?.spot_timestamp||'Unknown'}</span><span>OI: {data.provenance?.oi_dates?.join(', ')||'Unknown'}</span></div>
+      {spotQuoteGap!==null&&Math.abs(spotQuoteGap)>15&&<p role="status" className="mt-2 text-amber-300">Spot and latest option quote are {Math.abs(spotQuoteGap)} minutes apart. OTM/ATM readings use this spot and may differ from synchronized-market readings.</p>}
+      {quoteAgeAtCapture!==null&&quoteAgeAtCapture>60&&<p role="status" className="mt-2 text-amber-300">Latest option quote was {quoteAgeAtCapture} minutes old when captured. Screened means relative quote quality within this chain, not a current market IV.</p>}
+      {ivQuality==='screened'&&quality.available?<p className="mt-2 text-zinc-300">IV quotes kept: <strong>{quality.kept.toLocaleString()} / {quality.total.toLocaleString()}</strong> · wide spread (&gt;30% of mid): {quality.wideSpread} · older than newest quote by &gt;30m: {quality.oldQuote} · missing quote metadata: {quality.missingQuote} · isolated IV spikes: {quality.isolatedSpike}</p>:ivQuality==='screened'?<p role="status" className="mt-2 text-amber-300">Quote quality check unavailable for this snapshot. IV charts show raw eligible data; refresh the source after the Greeks server updates.</p>:<p className="mt-2 text-zinc-400">Raw IV includes all provider-eligible quotes. Compare with Screened to see the effect of quote quality.</p>}
+    </div>
+    {!selected.length?<div className={`${panel} space-y-2 text-xs text-amber-200`}><p>{bucket==='0'&&todayListed?`Alpaca lists today's ${data.provenance?.asof_date} expiry, but no contract passed the dated OI, quote and IV/model checks. Same-day GEX is unavailable.`:`No eligible contracts for ${scopeText}.`}</p><p className="text-zinc-400">DTE and weekday filters are combined. Try All Expiries or another weekday. An absent modeled expiry is never replaced by another date.</p></div>:<>
       {error&&<div role="alert" className="rounded border border-amber-900 px-4 py-3 text-xs text-amber-200">{error}<button className="ml-3 underline" onClick={()=>setRetry(n=>n+1)}>Retry levels</button></div>}
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border border-zinc-800 bg-zinc-950/60 px-4 py-3 text-xs" aria-label="Selected expiry key levels">
         <span className="font-semibold text-cyan-300">Gamma Flip: {flipLabel}</span><span className="text-emerald-400">Call Wall: {price(current?.call_wall)}</span><span className="text-red-400">Put Wall: {price(current?.put_wall)}</span><span className="text-amber-400">Max Pain: {selected.length>1?'Select one expiry':price(current?.max_pain)}</span><span className="ml-auto text-zinc-500">Spot: {price(data.spot)}</span>
@@ -84,7 +99,7 @@ export default function GreeksSurfaces({data}:{data:GreeksSnapshot}) {
         </section>
         <section className={panel}><h3 className="mb-3 text-xs uppercase tracking-wider text-zinc-400">Volatility Skew (IV by Strike & Expiry)</h3><p className="mb-2 text-[10px] text-zinc-500">Calls + puts · OI weighted at each actual expiry · gaps preserved</p><div className="h-[320px] min-w-0"><ResponsiveContainer width="100%" height="100%"><ComposedChart data={skew} margin={{top:8,right:12,left:0,bottom:0}}><CartesianGrid stroke="#27272a" vertical={false} strokeDasharray="3 3"/><XAxis dataKey="strike" type="number" domain={['dataMin','dataMax']} tick={axis}/><YAxis width={45} tick={axis} tickFormatter={v=>`${v}%`} domain={['auto','auto']}/><Tooltip contentStyle={tip} formatter={(v:number)=>`${v.toFixed(2)}%`} labelFormatter={v=>`Strike $${v}`}/><Legend wrapperStyle={{fontSize:9}}/><ReferenceLine x={data.spot} stroke="#71717a" strokeDasharray="3 3"/>{smiles.map((s,i)=><Line key={s.expiry} dataKey={s.expiry} name={`${s.dte}D · ${s.expiry.slice(5)} ${expiryWeekday(s.expiry).slice(0,3)}`} stroke={colors[i%colors.length]} strokeWidth={1.5} dot={{r:1.5}} type="linear" connectNulls={false} isAnimationActive={false}/>)}</ComposedChart></ResponsiveContainer></div></section>
       </div>
-      <VolatilityTermStructure data={scoped} scopeKey={scopeKey}/>
+      <VolatilityTermStructure data={quality.input} scopeKey={`${scopeKey}:${ivQuality}:${quality.available}`}/>
       <details className={panel}><summary className="cursor-pointer text-xs text-zinc-400">Vanna / Charm & max pain per expiry</summary><div className="mt-4 h-56 min-w-0"><ResponsiveContainer width="100%" height="100%"><ComposedChart data={profile}><CartesianGrid stroke="#27272a" strokeDasharray="3 3"/><XAxis dataKey="strike" type="number" domain={['dataMin','dataMax']} tick={axis}/><YAxis tickFormatter={money} width={70} tick={axis}/><Tooltip contentStyle={tip}/><Legend wrapperStyle={{fontSize:10}}/><Line dataKey="vanna" name="Vanna exposure" stroke="#a78bfa" type="linear" dot={false} isAnimationActive={false}/><Line dataKey="charm" name="Charm exposure" stroke="#fbbf24" type="linear" dot={false} isAnimationActive={false}/></ComposedChart></ResponsiveContainer></div><div className="mt-3 overflow-x-auto"><table className="w-full whitespace-nowrap text-left text-xs"><thead className="text-zinc-500"><tr><th className="p-2">Expiration</th><th className="p-2">Contracts</th><th className="p-2">Max pain</th></tr></thead><tbody>{current?.by_actual_expiry.map(r=><tr key={r.expiry} className="border-t border-zinc-800 text-zinc-300"><td className="p-2"><button className="text-cyan-300 underline" aria-label={`Analyze expiry ${r.expiry}`} onClick={()=>setExpiry(r.expiry)}>{expiryLabel(r.expiry)}</button></td><td className="p-2">{r.contracts}</td><td className="p-2">{price(r.max_pain)}</td></tr>)}</tbody></table></div></details>
     </>}
     <details className="text-[10px] leading-5 text-zinc-500"><summary className="cursor-pointer">Scope, source & calculation notes</summary><p>{scopeText}. DTE buttons use the existing grouped buckets, not exact-day horizons. Weekday and date selections narrow that bucket. Only provider-listed eligible contracts are used.</p><p>{current?.basis} Gamma flip is a modeled crossing, not observed dealer positioning. No crossing within the search range stays unavailable. Mixed-expiry max pain is not combined.</p><p>Capture: {data.timestamp} · {data.provenance?.feed||'Legacy'} feed. IV controls inside the 3D panel apply only to the IV visualization.</p></details>

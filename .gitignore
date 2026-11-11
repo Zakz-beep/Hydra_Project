@@ -13,6 +13,7 @@ env/
 
 # Python
 /python/data/macro.db*
+python/data/insider/
 __pycache__/
 *.pyc
 *.pyo

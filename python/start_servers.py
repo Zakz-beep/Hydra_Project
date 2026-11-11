@@ -4,6 +4,7 @@ import argparse
 from dataclasses import dataclass
 from pathlib import Path
 import json
+import ipaddress
 import os
 import shutil
 import signal
@@ -19,8 +20,8 @@ PYTHON_DIR = ROOT / 'python'
 apis = [('.', 'vrp_api3:app', 8000), ('.', 'greeks_api:app', 8001), ('.', 'risk_api:app', 8002),
         ('.', 'regime_api:app', 8007), ('volatality', 'api:app', 8006), ('correlaction', 'api:app', 8004),
         ('.', 'cot_api:app', 8008), ('dispersion', 'api:app', 8009), ('.', 'hrp_api:app', 8010),
-        ('.', 'beta_api:app', 8012), ('crypto', 'api:app', 8013), ('onchain', 'api:app', 8014), ('.', 'macro_api:app', 8015), ('.', 'agent_hub_api:app', 8016)]
-NAMES = ['vrp', 'greeks', 'risk', 'regime', 'volatility', 'correlation', 'cot', 'dispersion', 'hrp', 'beta', 'crypto', 'onchain', 'macro', 'agenthub']
+        ('.', 'beta_api:app', 8012), ('crypto', 'api:app', 8013), ('onchain', 'api:app', 8014), ('.', 'macro_api:app', 8015), ('.', 'agent_hub_api:app', 8016), ('.', 'insider_api:app', 8017)]
+NAMES = ['vrp', 'greeks', 'risk', 'regime', 'volatility', 'correlation', 'cot', 'dispersion', 'hrp', 'beta', 'crypto', 'onchain', 'macro', 'agenthub', 'insider']
 
 @dataclass(frozen=True)
 class Service:
@@ -35,6 +36,34 @@ def is_port_in_use(port: int) -> bool:
     with socket.socket() as sock:
         sock.settimeout(.2)
         return sock.connect_ex(('127.0.0.1', port)) == 0
+
+
+def lan_addresses() -> list[str]:
+    """Prefer physical Windows interfaces; fall back to local hostname addresses."""
+    candidates = []
+    if os.name == 'nt':
+        try:
+            result = subprocess.run(['powershell.exe', '-NoProfile', '-Command',
+                'Get-NetIPConfiguration | Where-Object { $_.NetAdapter.HardwareInterface -and $_.IPv4DefaultGateway } | ForEach-Object { $_.IPv4Address.IPAddress }'],
+                capture_output=True, text=True, timeout=12, creationflags=subprocess.CREATE_NO_WINDOW)
+            if result.returncode == 0:
+                candidates = result.stdout.splitlines()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if not candidates:
+        try:
+            candidates = [row[4][0] for row in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)]
+        except OSError:
+            pass
+    addresses = set()
+    for candidate in candidates:
+        try:
+            addr = ipaddress.IPv4Address(candidate.strip())
+        except ValueError:
+            continue
+        if addr.is_private and not (addr.is_loopback or addr.is_link_local or addr.is_unspecified):
+            addresses.add(str(addr))
+    return sorted(addresses)
 
 
 def service_ready(service: Service) -> bool:
@@ -82,7 +111,8 @@ def build_services(args) -> list[Service]:
             raise ValueError('Node.js or Next.js dependencies are missing. Install Node.js and run npm install in vrp-claude.')
         if args.production and not (frontend / '.next/BUILD_ID').is_file():
             raise ValueError('Production build missing. Run npm run build in vrp-claude first.')
-        result.append(Service('next', args.port, frontend, [node, str(cli), 'start' if args.production else 'dev', '-H', args.host, '-p', str(args.port)], '/'))
+        frontend_host = '0.0.0.0' if getattr(args, 'lan', False) else args.host
+        result.append(Service('next', args.port, frontend, [node, str(cli), 'start' if args.production else 'dev', '-H', frontend_host, '-p', str(args.port)], '/'))
     if not result:
         raise ValueError('No services selected. Check --only / --frontend-only / --backend-only.')
     return result
@@ -116,6 +146,7 @@ def stop_process(process: subprocess.Popen) -> None:
 def main(include_frontend: bool = False) -> int:
     parser = argparse.ArgumentParser(description='VRP Dashboard service supervisor. Ctrl+C stops only processes started by this launcher.')
     parser.add_argument('--host', default='127.0.0.1', help='Bind address; default localhost')
+    parser.add_argument('--lan', action='store_true', help='Expose only the frontend on the LAN and show phone URLs; API bind follows --host')
     parser.add_argument('--port', type=int, default=3000, help='Next.js port')
     parser.add_argument('--python', help='Backend Python executable (default python/.venv)')
     modes = parser.add_mutually_exclusive_group()
@@ -141,6 +172,15 @@ def main(include_frontend: bool = False) -> int:
         print(f'[ERROR] {error}', flush=True)
         return 2
     print('\nVRP DASHBOARD | SERVICE LAUNCHER', flush=True)
+    lan_ips = lan_addresses() if args.lan and any(s.name == 'next' for s in services) else []
+    if args.lan:
+        print('\n[HP / WIFI] Open in your phone browser after Next.js is READY:', flush=True)
+        for addr in lan_ips:
+            print(f'  http://{addr}:{args.port}/?view=gex&ticker=SPY', flush=True)
+        if not lan_ips:
+            print('  No LAN IPv4 detected. Run ipconfig and use the Wi-Fi IPv4 address.', flush=True)
+        print('  Same Wi-Fi required. Keep this window and laptop running. Do not use localhost on the phone.', flush=True)
+        print('  Windows Firewall/VPN/router client isolation may still block phone access.', flush=True)
     for service in services:
         print(f'  {service.name:12} :{service.port:<5} {"occupied (will not restart)" if is_port_in_use(service.port) else "available"}', flush=True)
     if args.check:
@@ -161,6 +201,15 @@ def main(include_frontend: bool = False) -> int:
                 if statuses[service.name] != 'EXISTING':
                     exit_code = 1
                 print(f'[{statuses[service.name]}] {service.name} :{service.port} (not managed)', flush=True)
+                if service.name == 'next' and args.lan and lan_ips:
+                    reachable = False
+                    for addr in lan_ips:
+                        with socket.socket() as probe:
+                            probe.settimeout(.5)
+                            reachable = reachable or probe.connect_ex((addr, service.port)) == 0
+                    if not reachable:
+                        print(f'[LAN BLOCKED] Existing port {service.port} is not reachable on detected LAN addresses. Stop its frontend launcher and run start_dashboard_hp.cmd again. No existing process was killed.', flush=True)
+                        exit_code = 1
                 continue
             log = (args.log_dir / f'{service.name}.log').open('a', encoding='utf-8')
             log.write(f'\n--- Launch {time.strftime("%Y-%m-%d %H:%M:%S")} ---\n'); log.flush()

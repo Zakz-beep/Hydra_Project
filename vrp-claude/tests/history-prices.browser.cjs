@@ -1,0 +1,58 @@
+const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const out=path.join(__dirname,'../../.ua/history-prices');fs.mkdirSync(out,{recursive:true});
+const dates=['2026-09-14','2026-09-15','2026-09-16','2026-09-17','2026-09-18','2026-09-21','2026-09-22'];
+const sessions=dates.map((date,i)=>({date,previous_session:dates[i-1]||'2026-09-11',next_session:dates[i+1]||'2026-09-23',open_at:Date.parse(date+'T13:30:00Z')/1000,close_at:Date.parse(date+'T20:00:00Z')/1000}));
+const days=dates.filter(d=>d!=='2026-09-17').map((date,i)=>({date,spot:100+i,gex:1000000+i*10000,gross_gex:2000000,call_wall:110+i,put_wall:95+i,gamma_flip:100+i,max_pain:null,vanna_exposure:200+i,charm_exposure:300+i,mean_iv:.25+i*.01,raw_contracts:10,contracts_used:8,oi_coverage:.8,captured_at:'2026-09-24T00:00:00Z',expiries:[],contracts:[],exclusions:{}}));
+let posts=[],replays=[],fail=false,slow=false,noChains=false;
+(async()=>{
+ const browser=await chromium.launch({headless:true,channel:'chrome'}),page=await browser.newPage({viewport:{width:1440,height:1000},acceptDownloads:true});page.setDefaultTimeout(30000);const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.route('**/api/greeks?*',r=>r.fulfill({status:503,json:{error:'Snapshot not used'}}));
+ await page.route('**/api/greeks/provider',r=>r.fulfill({json:{provider:'alpaca',credentials_configured:true,feed:'indicative',stock_feed:'sip'}}));
+ await page.route('**/api/greeks/marketdata/**',r=>{
+  const p=new URL(r.request().url()).pathname;if(p.endsWith('/status'))return r.fulfill({json:{configured:false,jobs:[],dates:dates.map(day=>({day,scope:45,captured:'fixture'}))}});
+  const parameters=r.request().postDataJSON();if(p.endsWith('/replay')){replays.push(parameters.start);return r.fulfill({json:days.find(d=>d.date===parameters.start)});}
+  return r.fulfill({json:{parameters,model_version:'fixture',days:noChains?[]:days,gaps:(noChains?dates:['2026-09-17']).map(date=>({date,reason:'fixture missing chain'})),requested_sessions:7,methodology:['Fixture EOD observations only.'],session_calendar:sessions,
+   price_bars:dates.filter(d=>d!=='2026-09-17').map((date,i)=>({date,o:100+i,h:110+i,l:95+i,c:102+i,v:10000+i,captured_at:'2026-09-24T01:00:00Z'})),backtest:{ledger:[],regimes:[],skipped:{},sessions:0,trades:0}}});
+ });
+ await page.route('**/api/greeks/alpaca-history/**',async r=>{
+  if(r.request().method()==='GET')return r.fulfill({json:{stock_feed:'sip',credentials_configured:true,cached_queries:[]}});
+  const parameters=r.request().postDataJSON();posts.push(parameters);if(slow)await new Promise(resolve=>setTimeout(resolve,1800));
+  if(fail)return r.fulfill({status:403,json:{detail:'SIP entitlement unavailable'}}).catch(()=>{});
+  const selected=sessions.filter(s=>s.date>=parameters.start&&s.date<=parameters.end),seconds={'1Min':60,'5Min':300,'15Min':900,'1Hour':3600}[parameters.interval];
+  const bars=selected.filter(s=>s.date!=='2026-09-17').flatMap((s,i)=>Array.from({length:Math.ceil((s.close_at-s.open_at)/seconds)},(_,n)=>({time:s.open_at+n*seconds,date:s.date,open:100+i+n*.01,high:101+i+n*.01,low:99+i+n*.01,close:100.5+i+n*.01,volume:100+n,vwap:null,trades:null})).filter(b=>b.time!==s.open_at+2*seconds));
+  return r.fulfill({json:{parameters,bars,feed:parameters.stock_feed,captured_at:'2026-09-25T00:00:00Z',session_calendar:selected,cache_hit:!parameters.refresh,warnings:[],quality:{rejected_rows:0,duplicate_rows:0,outside_regular_session:0},coverage:{reference_sessions:selected.length,sessions_with_bars:selected.length-1,sessions_without_bars:['2026-09-17']},basis:'Fixture regular XNYS bars. Missing bars unfilled.'}}).catch(()=>{});
+ });
+ const panel=page.getByRole('region',{name:'History price workspace'});
+ async function clickBar(text){
+  const chart=panel.getByRole('img',{name:'MarketData historical price chart'});await chart.scrollIntoViewIfNeeded();const box=await chart.boundingBox();
+  for(let x=20;x<box.width-75;x+=Math.max(4,box.width/100)){
+   await page.mouse.move(box.x+x,box.y+120);
+   if((await panel.getByLabel('Price crosshair OHLCV').innerText()).includes(text)){await page.mouse.click(box.x+x,box.y+120);return;}
+  }throw new Error('Candle not found '+text);
+ }
+ async function checkGap(){
+  const chart=panel.getByRole('img',{name:'MarketData historical price chart'});await chart.scrollIntoViewIfNeeded();const box=await chart.boundingBox();
+  for(let x=20;x<box.width-75;x+=Math.max(4,box.width/100)){
+   await page.mouse.move(box.x+x,box.y+120);
+   if((await panel.getByLabel('Price crosshair OHLCV').innerText()).includes('O —')){await page.mouse.move(box.x+10,box.y-10);return;}
+  }throw new Error('Missing bar must show empty OHLCV, not the latest candle');
+ }
+ try{
+  await page.goto('http://127.0.0.1:3000/?view=greeks&ticker=SPY',{waitUntil:'domcontentloaded'});await page.getByRole('tab',{name:'History',exact:true}).click();await page.getByLabel('History start date').fill(dates[0]);await page.getByLabel('History end date').fill(dates.at(-1));await page.getByRole('button',{name:'Run analysis',exact:true}).click();await panel.waitFor();assert.equal(posts.length,0);await page.getByRole('button',{name:'Contracts & data',exact:true}).click();assert.ok(await panel.locator('canvas').count());
+  await panel.getByRole('button',{name:'1W',exact:true}).click();await panel.getByLabel('Price crosshair OHLCV').getByText('partial',{exact:true}).waitFor();await panel.getByRole('button',{name:'1M',exact:true}).click();await panel.getByText(/Coverage harga/).click();await panel.getByText(/periode yang terpotong/).waitFor();await panel.getByRole('button',{name:'1D',exact:true}).click();await clickBar('2026-09-18');await page.waitForFunction(()=>document.querySelector('[aria-label="Replay date"]')?.value==='2026-09-18');assert.equal(replays.at(-1),'2026-09-18');
+  await checkGap();await panel.getByLabel('Price chart type').selectOption('line');await panel.getByLabel('SMA20',{exact:true}).check();await panel.getByLabel('SMA50',{exact:true}).check();await panel.getByLabel('Call wall',{exact:true}).uncheck();await panel.getByRole('button',{name:'Fit / reset',exact:true}).click();await panel.getByLabel('Price chart type').selectOption('candles');
+  await panel.getByRole('button',{name:'Fullscreen',exact:true}).click();await page.waitForFunction(()=>!!document.fullscreenElement);await panel.getByRole('button',{name:'Fullscreen',exact:true}).click();await page.waitForFunction(()=>!document.fullscreenElement);
+  let download=page.waitForEvent('download');await panel.getByRole('button',{name:'Export PNG',exact:true}).click();const png=await download;assert.match(png.suggestedFilename(),/\.png$/);assert.ok(fs.statSync(await png.path()).size>1000);download=page.waitForEvent('download');await panel.getByRole('button',{name:'Export CSV harga',exact:true}).click();const csv=await download;assert.match(csv.suggestedFilename(),/history-prices.csv$/);assert.match(fs.readFileSync(await csv.path(),'utf8'),/level_reference_date/);
+  await panel.getByRole('button',{name:'5m',exact:true}).click();assert.equal(await panel.getByLabel('Price range').inputValue(),'5');await page.waitForFunction(()=>document.querySelector('[aria-label="Underlying stock feed"]')?.value==='sip');assert.equal(posts.length,0);await panel.getByRole('button',{name:'Load prices',exact:true}).click();await panel.getByText(/ALPACA · SIP · LOCAL CACHE/).waitFor();assert.equal(posts.length,1);assert.equal(posts[0].start,'2026-09-16');assert.equal(posts[0].interval,'5Min');
+  await clickBar('18 Sept');await panel.getByText(/Snapshot EOD 2026-09-17 tidak tersedia/).waitFor();assert.equal(await page.getByLabel('Replay date').inputValue(),'');await clickBar('22 Sept');await page.waitForFunction(()=>document.querySelector('[aria-label="Replay date"]')?.value==='2026-09-21');
+  await panel.getByLabel('Price timezone').selectOption('WIB');assert.ok((await panel.getByLabel('Price crosshair OHLCV').innerText()).includes('WIB'));await panel.getByRole('button',{name:'Start playback',exact:true}).click();await panel.getByText(/^1 \/ \d+ bar$/).waitFor();await panel.getByRole('button',{name:'Next bar',exact:true}).click();await panel.getByText(/^2 \/ \d+ bar$/).waitFor();await panel.getByRole('button',{name:'Play',exact:true}).click();await page.waitForTimeout(700);await panel.getByRole('button',{name:'Pause',exact:true}).click();assert.equal(posts.length,1);await panel.getByLabel('Price playback scrubber').focus();await page.keyboard.press('Home');await panel.getByText(/^1 \/ \d+ bar$/).waitFor();await panel.getByRole('button',{name:'Exit playback',exact:true}).click();
+  for(const name of ['1m','1h'])await panel.getByRole('button',{name,exact:true}).click();assert.equal(posts.length,1);
+  await panel.getByLabel('Underlying stock feed').selectOption('iex');await panel.getByText(/Inputs changed/).waitFor();assert.equal(posts.length,1);await panel.getByRole('button',{name:'15m',exact:true}).click();assert.equal(posts.length,1);await panel.getByRole('button',{name:'Load prices',exact:true}).click();await panel.getByText(/ALPACA · IEX · LOCAL CACHE/).waitFor();assert.equal(posts.at(-1).interval,'15Min');
+  fail=true;await panel.getByRole('button',{name:'Refresh from Alpaca',exact:true}).click();await panel.getByText('SIP entitlement unavailable',{exact:true}).waitFor();assert.ok(await panel.locator('canvas').count());fail=false;
+  slow=true;await panel.getByRole('button',{name:'Refresh from Alpaca',exact:true}).click();await panel.getByRole('button',{name:'Cancel request',exact:true}).click();await panel.getByText(/Request cancelled/).waitFor();await page.waitForTimeout(1900);slow=false;
+  for(const width of [1440,768,390]){await page.setViewportSize({width,height:1000});await panel.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(out,`workspace-${width}.png`),fullPage:true});await panel.screenshot({path:path.join(out,`panel-${width}.png`)});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'no page overflow '+width);}
+  download=page.waitForEvent('download');await panel.getByRole('button',{name:'Export PNG',exact:true}).click();const mobilePng=await download;await mobilePng.saveAs(path.join(out,'export-390.png'));assert.ok(fs.readFileSync(await mobilePng.path()).readUInt32BE(20)>fs.readFileSync(await png.path()).readUInt32BE(20),'mobile PNG wraps capture and level-reference metadata above the chart');
+  await page.setViewportSize({width:1440,height:1000});slow=true;await panel.getByRole('button',{name:'Load prices',exact:true}).click();await page.getByLabel('Greeks history dataset').selectOption('alpaca-history');await page.waitForTimeout(1900);await page.getByLabel('Greeks history dataset').selectOption('marketdata');slow=false;noChains=true;await page.getByLabel('History start date').fill(dates[0]);await page.getByLabel('History end date').fill(dates.at(-1));await page.getByRole('button',{name:'Run analysis',exact:true}).click();await panel.waitFor();assert.ok(await panel.locator('canvas').count());await panel.getByText(/Snapshot EOD/).waitFor();assert.deepEqual(errors,[]);
+  console.log('PASS timeframe/ranges, daily and intraday click replay, exact missing prior EOD, overlays/SMA/line, explicit requests/stale inputs, playback, PNG/CSV, failed refresh, cancel/dataset change, chain-free chart and 390–1440px layout');
+ }catch(e){console.log('Browser errors:',errors);console.log((await page.locator('body').innerText()).slice(-6500));await page.screenshot({path:path.join(out,'failure.png'),fullPage:true});throw e;}finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

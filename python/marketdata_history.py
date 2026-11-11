@@ -9,6 +9,7 @@ import json
 import sqlite3
 import threading
 import uuid
+from typing import ClassVar, Literal
 import exchange_calendars as xcals
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, model_validator
@@ -56,6 +57,7 @@ def local_origin(request):
 
 
 class Window(BaseModel):
+    max_window_days: ClassVar[int] = 90
     ticker: str=Field(pattern=r'^[A-Z][A-Z0-9.\-]{0,9}$')
     start: date
     end: date
@@ -63,8 +65,8 @@ class Window(BaseModel):
 
     @model_validator(mode='after')
     def validate_window(self):
-        if self.end<self.start or (self.end-self.start).days>90:
-            raise ValueError('Select an ordered window of at most 90 calendar days.')
+        if self.end<self.start or (self.end-self.start).days>self.max_window_days:
+            raise ValueError(f'Select an ordered window of at most {self.max_window_days} calendar days.')
         if self.start<date(2005,1,1) or self.end>=datetime.now(NY).date():
             raise ValueError('Use completed historical dates from 2005 onward; availability depends on plan.')
         return self
@@ -204,6 +206,10 @@ def analyze(req,detail=False):
             for row in conn.execute('SELECT * FROM prices WHERE ticker=? AND day BETWEEN ? AND ?',(req.ticker,dates[0],end)):
                 prices[row['day']]=json.loads(row['body']); price_captures[row['day']]=row['captured']
     return dict(provider='marketdata.app',model_version=MODEL_VERSION,parameters=cfg,days=days,gaps=gaps,
+        price_bars=[{**prices[day], 'date': day, 'captured_at': price_captures[day]} for day in dates if day in prices],
+        session_calendar=[dict(date=day,previous_session=cal.previous_session(day).date().isoformat(),
+            next_session=cal.next_session(day).date().isoformat(),
+            open_at=int(cal.session_open(day).timestamp()),close_at=int(cal.session_close(day).timestamp())) for day in dates],
         requested_sessions=len(dates),price_captures=price_captures,backtest=backtest(days,prices,cal,cfg),
         methodology=[
             'Historical EOD quotes; IV and Greeks reconstructed locally using European BSM. Not American exercise valuations.',
@@ -235,6 +241,173 @@ def replay(req: Analysis):
 class SurfaceRequest(Analysis):
     captured_at: str=Field(min_length=1,max_length=100)
     expiries: list[date]=Field(max_length=90)
+
+
+PatternKey = Literal['negative_gex','positive_gex','put_skew','term_inversion','near_put','near_call']
+
+
+class BayesianRequest(Analysis):
+    max_window_days: ClassVar[int] = 730
+    horizon: int=Field(default=1,ge=1,le=20,strict=True)
+    outcome: Literal['up','down','outside_em']='up'
+    move_threshold_pct: float=Field(default=0,ge=0,le=20,allow_inf_nan=False)
+    em_multiple: float=Field(default=1,ge=.25,le=5,allow_inf_nan=False)
+    prior_mean: float=Field(default=.5,ge=.05,le=.95,allow_inf_nan=False)
+    prior_strength: float=Field(default=2,ge=2,le=100,allow_inf_nan=False)
+    minimum_lift_pp: float=Field(default=5,ge=0,le=50,allow_inf_nan=False)
+    warmup: int=Field(default=10,ge=5,le=250,strict=True)
+    min_group: int=Field(default=5,ge=3,le=100,strict=True)
+    tenor_days: int=Field(default=30,ge=14,le=90,strict=True)
+    tenor_tolerance: int=Field(default=7,ge=0,le=14,strict=True)
+    min_expiry_contracts: int=Field(default=10,ge=2,le=1000,strict=True)
+    skew_threshold_pp: float=Field(default=3,ge=-50,le=100,allow_inf_nan=False)
+    term_threshold_pp: float=Field(default=1,ge=0,le=100,allow_inf_nan=False)
+    wall_distance_pct: float=Field(default=.5,gt=0,le=10,allow_inf_nan=False)
+    condition_a: PatternKey='negative_gex'
+    condition_b: PatternKey|None=None
+
+    @model_validator(mode='after')
+    def validate_bayesian(self):
+        if self.tenor_days-self.tenor_tolerance>self.max_dte or self.tenor_days+self.tenor_tolerance<self.min_dte:
+            raise ValueError('Reference tenor does not intersect the analysis expiry scope.')
+        if self.condition_a==self.condition_b:
+            raise ValueError('Choose two different conditions for AND.')
+        if {self.condition_a,self.condition_b}=={'positive_gex','negative_gex'}:
+            raise ValueError('Positive and negative GEX cannot both hold for the same expiry.')
+        return self
+
+
+@router.post('/bayesian')
+def bayesian_research(req: BayesianRequest):
+    from bayesian_history import run
+    return run(req)
+
+
+class StrategyLeg(BaseModel):
+    symbol: str=Field(min_length=1,max_length=40)
+    quantity: int=Field(ge=-100,le=100,strict=True)
+
+
+class StrategySpec(BaseModel):
+    name: str=Field(min_length=1,max_length=60)
+    legs: list[StrategyLeg]=Field(min_length=1,max_length=4)
+
+
+class StrategyRequest(Analysis):
+    captured_at: str=Field(min_length=1,max_length=100)
+    exit_date: date
+    pricing: str=Field(default='bid_ask',pattern=r'^(bid_ask|mid)$')
+    fee_per_contract: float=Field(default=.65,ge=0,le=50,allow_inf_nan=False)
+    elapsed_days: float=Field(default=0,ge=0,le=90,allow_inf_nan=False)
+    iv_shift_pp: float=Field(default=0,ge=-100,le=200,allow_inf_nan=False)
+    range_pct: float=Field(default=20,ge=1,le=100,allow_inf_nan=False)
+    strategies: list[StrategySpec]=Field(min_length=1,max_length=4)
+
+
+class StrategyMonteCarloRequest(Analysis):
+    captured_at: str=Field(min_length=1,max_length=100)
+    backtest_end: date
+    pricing: Literal['bid_ask','mid']='bid_ask'
+    fee_per_contract: float=Field(default=.65,ge=0,le=50,allow_inf_nan=False)
+    horizon_sessions: Literal[1,5,10]=5
+    lookback_observations: int=Field(default=60,ge=20,le=120,strict=True)
+    minimum_observations: int=Field(default=20,ge=20,le=120,strict=True)
+    iv_tenor_days: int=Field(default=30,ge=14,le=90,strict=True)
+    iv_tenor_tolerance: int=Field(default=7,ge=0,le=14,strict=True)
+    block_length: int=Field(default=5,ge=1,le=10,strict=True)
+    paths: int=Field(default=20000,ge=1000,le=100000,strict=True)
+    seed: int=Field(default=7,ge=0,le=4294967295,strict=True)
+    strategies: list[StrategySpec]=Field(min_length=1,max_length=4)
+
+    @model_validator(mode='after')
+    def validate_monte_carlo(self):
+        if self.minimum_observations>self.lookback_observations:
+            raise ValueError('Minimum observations must not exceed the trailing lookback.')
+        if self.block_length>self.horizon_sessions:
+            raise ValueError('Block length must not exceed the forecast horizon.')
+        if self.iv_tenor_days-self.iv_tenor_tolerance>self.max_dte:
+            raise ValueError('The constant-tenor IV reference does not intersect the imported expiry scope.')
+        return self
+
+
+@router.post('/strategy-simulation')
+def strategy_simulation(req: StrategyRequest):
+    from options_strategy import simulate
+    if req.exit_date<req.start or (req.exit_date-req.start).days>90 or req.exit_date>=datetime.now(NY).date():
+        raise HTTPException(422,'Exit must be a completed historical date from entry through entry +90 days.')
+    day=replay(Analysis(**req.model_dump()))
+    if day['captured_at']!=req.captured_at:
+        raise HTTPException(409,'Historical capture changed. Run analysis again.')
+    contracts={c['symbol']:c for c in day['contracts']}
+    symbols=[]
+    for strategy in req.strategies:
+        ids=[x.symbol for x in strategy.legs]
+        if len(set(ids))!=len(ids) or any(x.quantity==0 for x in strategy.legs):
+            raise HTTPException(422,'Each strategy needs distinct contracts and nonzero integer quantities.')
+        symbols.extend(ids)
+    if any(s not in contracts for s in symbols):
+        raise HTTPException(422,'A selected contract is absent from the captured entry universe.')
+    if len({contracts[s]['expiry'] for s in symbols})!=1:
+        raise HTTPException(422,'Compare contracts sharing one actual expiry. Calendar spreads are not supported.')
+    expiry=date.fromisoformat(contracts[symbols[0]]['expiry'])
+    if req.exit_date>expiry:
+        raise HTTPException(422,'Historical exit cannot be after the selected expiry.')
+    if req.elapsed_days>min(contracts[s]['t']*365 for s in symbols):
+        raise HTTPException(422,'Scenario elapsed days cannot exceed the remaining life of any leg.')
+    try:
+        return simulate(day,req.model_dump(mode='json'),[s.model_dump() for s in req.strategies])
+    except ValueError as exc:
+        raise HTTPException(422,str(exc)) from None
+
+
+@router.post('/strategy-monte-carlo')
+def strategy_monte_carlo(req: StrategyMonteCarloRequest):
+    from options_monte_carlo import run_rolling
+    if req.start!=req.end:
+        raise HTTPException(422,'Monte Carlo backtest requires one archived entry date.')
+    if req.backtest_end<req.start or (req.backtest_end-req.start).days>90 or req.backtest_end>=datetime.now(NY).date():
+        raise HTTPException(422,'Backtest end must be a completed date from entry through entry +90 days.')
+    day=replay(Analysis(**req.model_dump()))
+    if day['captured_at']!=req.captured_at:
+        raise HTTPException(409,'Historical capture changed. Run analysis again.')
+    contracts={c['symbol']:c for c in day['contracts']}
+    symbols=[]
+    for strategy in req.strategies:
+        ids=[leg.symbol for leg in strategy.legs]
+        if len(set(ids))!=len(ids) or any(leg.quantity==0 for leg in strategy.legs):
+            raise HTTPException(422,'Each strategy needs distinct contracts and nonzero integer quantities.')
+        symbols.extend(ids)
+    if any(symbol not in contracts for symbol in symbols):
+        raise HTTPException(422,'A selected contract is absent from the captured entry universe.')
+    if len({contracts[symbol]['expiry'] for symbol in symbols})!=1:
+        raise HTTPException(422,'Monte Carlo strategies must share one actual expiry.')
+    expiry=date.fromisoformat(contracts[symbols[0]]['expiry'])
+    if req.backtest_end>expiry:
+        raise HTTPException(422,'Backtest end cannot be after the selected expiry.')
+    try:
+        return run_rolling(day,req.model_dump(mode='json'),[strategy.model_dump() for strategy in req.strategies])
+    except ValueError as exc:
+        raise HTTPException(422,str(exc)) from None
+
+
+@router.post('/heston-comparison')
+def heston_comparison(req: SurfaceRequest):
+    from heston_research import selected_comparison, universe, Unavailable
+    analysis_req=Analysis(**req.model_dump())
+    day=replay(analysis_req)
+    if day['captured_at']!=req.captured_at:
+        raise HTTPException(409,'Historical capture changed. Run analysis again.')
+    selected={d.isoformat() for d in req.expiries}
+    available={c['expiry'] for c in universe(day)}
+    if not selected or selected-available:
+        raise HTTPException(422,'Select actual expiries from the eligible 7–90 day Heston research universe.')
+    try:
+        return selected_comparison(day,analysis_req.model_dump(mode='json'),selected)
+    except ImportError:
+        raise HTTPException(503,'Install the pinned QuantLib dependency from python/requirements.txt and restart Greeks.') from None
+    except (Unavailable, RuntimeError) as exc:
+        message=str(exc) if isinstance(exc,Unavailable) else 'Heston numerical pricing failed; no replacement levels were generated.'
+        raise HTTPException(422,message) from None
 
 
 @router.post('/surface-levels')

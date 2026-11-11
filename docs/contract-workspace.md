@@ -40,3 +40,7 @@ Tests: `python/test_options_workspace.py` covers OCC validation, binary timestam
 Live check on 2026-09-12: SPY260914C00764000 returned 159 five-minute bars, snapshot quote and IV; Alpaca acknowledged the indicative quote/trade subscription. This was outside the regular market session, so real market-hours tick throughput and reconnect recovery still need observation. Synthetic test messages are confined to isolated tests and never inserted into production history.
 
 References: [Alpaca option streaming](https://docs.alpaca.markets/us/docs/real-time-option-data), [stream authentication and errors](https://docs.alpaca.markets/us/docs/streaming-market-data), [historical option bars](https://docs.alpaca.markets/us/reference/optionbars), [Lightweight Charts v5 API](https://tradingview.github.io/lightweight-charts/docs/api/interfaces/IChartApi).
+
+## Extended historical price research
+
+**The Greeks → History → Alpaca History** adds explicit date ranges, expired catalog discovery, up to four contracts, underlying comparison, local price replay and exports. It uses a separate backend/cache and preserves this selected-contract stream's behavior. See [Alpaca History](alpaca-history.md); its historical bars never acquire current snapshot IV/OI/Greeks.

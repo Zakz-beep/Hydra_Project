@@ -1,0 +1,47 @@
+# Alpaca History — historical option prices
+
+Open **The Greeks → History → Dataset → Alpaca History · prices & volume**. This is a separate provider workspace alongside MarketData EOD history, the current-feed Alpaca snapshot archive and legacy Yahoo archive. It can load independently of the live Greeks snapshot. The top current-snapshot header is explicitly separate from the historical selection.
+
+## Available data and boundaries
+
+Alpaca documents historical options data from **February 2024**. This workspace requests native `/v1beta1/options/bars` OHLC, volume, VWAP and trade count for exact contracts. It never joins a current snapshot, IV, Greeks or OI onto historical bars. The bar endpoint has **no indicative/OPRA feed selector**, so these bars are not labeled modified indicative quotes. Access still depends on the account and provider coverage. Credentials stay in the existing ignored `python/.env.alpaca`; no new token, credentials UI, paid MarketData import or order endpoint is added.
+
+Historical full-chain OI and Greeks are not supplied by this workspace. A native option price history cannot reconstruct historical GEX, walls or a gamma-flip backtest without contemporaneous chain/OI inputs. Keep MarketData EOD analysis for that workflow. The existing Alpaca captured-snapshot archive remains available for observations the app actually recorded; it is not relabeled as backfilled history.
+
+## Workflow and features
+
+1. Choose completed **New York calendar dates**, interval, and optional underlying IEX/SIP feed. Maximum inclusive windows: 1Min 7 days, 5Min 31, 15Min 62, 1Hour 180, 1Day 730. The latest date is the previous NY calendar day relative to now minus 16 minutes; no request includes the current partial NY date.
+2. Select an exact expiry and optionally call/put or strike bounds, then **Find contracts**. Discovery traverses active **and inactive** catalog pages, allowing expired contracts. Results must match the exact root/expiry/strike/type and standard 100-share size. Current OI/Greeks are omitted. Catalog status is metadata at retrieval, not a historical chain census or listing-date record. Choose up to four contracts, or paste known OCC symbols with the same root. Manual contract symbols are validated, but their historical listing/adjusted-deliverable metadata is not inferred.
+3. **Load history** reuses an exact local query cache if present, otherwise requests all bar pages. **Refresh from Alpaca** explicitly bypasses and replaces that query cache after a successful retrieval. No request is launched merely by editing dates/symbols, and there is no automatic refresh loop.
+4. Inspect **Candles** with price/volume panes, zoom/pan/crosshair, fit control and exact OHLC table. Summary statistics are observed premium change (first observed open to last observed close), price range and summed reported volume. These are not executable strategy returns. Missing optional VWAP/trade-count fields remain null and are included in exports.
+5. **Compare** uses only exact common observed bar timestamps across selected contracts and the loaded underlying, rebased to the first common close. Separate point markers avoid drawing through missing observations. Matching bucket timestamps do not make the last trades within those buckets simultaneous. Empty/no-common series remain unavailable; no forward-fill or interpolation.
+6. **Replay** locally trims price charts, comparison points and summary metrics at the selected bar start timestamp. It makes no provider requests. A candle contains its full aggregate, so this is bar-index playback and not a claim that its closing price was known at its starting timestamp. Coverage and exports explicitly remain the complete loaded request; no options-chain replay or strategy backtest is implied.
+7. **Coverage** lists XNYS reference sessions without bars, sessions after expiry, rejected rows and exact duplicate counts. The calendar is a stock-exchange reference, not a claim of every option product's trading schedule. Missing bars can reflect no qualifying executions, an unlisted contract at the time, or unavailable provider coverage. They are not inserted as zero volume. Bars after the contract expiry are rejected. Provider-native sessions are preserved; underlying bars can include extended hours.
+8. Export full **CSV/JSON** with source, interval, timestamps, capture time and raw native fields. JSON also carries parameters, coverage, quality diagnostics and limitations. Exports do not contain keys. Input edits leave the last completed result visibly labeled until a new request succeeds.
+
+A cancelled client request stops the UI request; an already-started synchronous server fetch can still complete and populate its query cache. Ticker/dataset changes abort and discard pending browser responses. An underlying error preserves the option results with a visible warning and does not cache the partial request. Option pagination/entitlement failures never publish an incomplete series or silently downgrade a feed.
+
+## Request/cache semantics
+
+History MarketData also uses `POST /api/greeks/alpaca-history/underlying` for independent stock/ETF intraday prices, without selecting an option contract. Input is ticker, start/end, `1Min/5Min/15Min/1Hour`, `stock_feed` (`iex`/`sip`) and refresh. This query has its own `kind=underlying`, regular-session and aggregation-version cache identity; it is excluded from contract saved-query descriptors. Failed refresh keeps the existing cache. No feed fallback occurs on entitlement failures.
+
+This endpoint filters to exact XNYS regular-session opens/closes, including DST and early closes. Hourly bars aggregate observed native five-minute bars from the session open (09:30 ET); incomplete buckets carry `partial`. Missing bars remain absent. Its session calendar includes the exact prior session, even when that session has no archived chain. Client cancellation discards the result; a synchronous provider fetch may still finish in the server cache. The contract endpoint retains its original provider-native session behavior.
+
+- New module: `python/alpaca_history.py`, mounted by the existing Greeks API on 8001 and accessed through the existing Next `/api/greeks/*` proxy.
+- `GET /api/greeks/alpaca-history/status?ticker=SPY`: safe credential presence, date limits and latest 20 cached query descriptors.
+- `GET /api/greeks/alpaca-history/contracts?ticker=SPY&expiry=YYYY-MM-DD&side=all`: bounded discovery; optional positive strike_min/strike_max.
+- `POST /api/greeks/alpaca-history/prices`: ticker, 1–4 OCC symbols, start/end, interval, underlying flag, stock_feed (`iex`/`sip`), refresh flag.
+- Historical option requests include explicit start/end, sort and pagination, with no options feed. Underlying requests use the selected stock feed, `adjustment=raw`, `asof=-` (no ticker-name remapping). Corporate actions across the sample are not reconciled.
+- Requests use the existing official-host authenticated adapter and pacing. Budgets are 75 seconds for prices and 60 seconds for discovery; at most 30 pages and 40,000 rows for a bar request (20,000 catalog rows per status). A safety limit/repeated token fails explicitly. Date-window boundaries use NY midnight and account for DST; invalid/out-of-range OHLC is excluded with counts, conflicting duplicate timestamps fail.
+- Separate SQLite `python/data/alpaca_price_history.db`. Keys include normalized contract set, ticker, date range, interval, underlying flag, stock feed and schema version. It is a replaceable retrieval **cache**, not an immutable/vintage archive. First retrieval can already contain provider revisions. An explicit refresh failure preserves the previous cached response. MarketData, existing Greeks and Options Map databases are untouched.
+
+## Verification
+
+- `python -m unittest discover -s python -p test_alpaca_history.py`: identity/date/DST validation, bars/duplicates/gaps, pagination limits, cache separation, no snapshot/Greek contamination, partial underlying errors and expired discovery.
+- `npm run test:alpaca-history`: common-time comparison, replay cutoff, summaries and CSV provenance.
+- `node tests/alpaca-history.browser.cjs` with Playwright available: dataset selection, inactive contract selection, explicit loads, candles/comparison/replay, missing sessions, export, stale-input labels, cache, entitlement errors/cancellation, Backtest separation and 390–1440px layout.
+- TypeScript and Next production build; existing Alpaca provider/contract workspace regressions.
+
+Live verification on September 22, 2026: SPY September 18 expiry discovery with strikes 760–765 returned 12 contracts. September 14–18 5-minute history for the 765 call and put returned 405 and 396 option bars, with 406 IEX stock bars. This confirms that query/account combination, not universal symbol coverage or entitlement. Test fixtures remain isolated from the user's real cache.
+
+Official references: [historical option data availability](https://docs.alpaca.markets/us/docs/historical-option-data), [option bars and pagination](https://docs.alpaca.markets/us/reference/optionbars), [active/inactive contracts](https://docs.alpaca.markets/us/reference/get-options-contracts), [stock bars/adjustments/asof](https://docs.alpaca.markets/us/reference/stockbars), [option SDK snapshot/chain semantics](https://alpaca.markets/sdks/python/api_reference/data/option/historical.html).
