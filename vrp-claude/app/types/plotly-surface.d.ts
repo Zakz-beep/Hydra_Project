@@ -14,3 +14,7 @@ declare module "plotly.js/lib/scatter" {
   const trace: import("plotly.js").PlotlyModule;
   export = trace;
 }
+declare module "plotly.js/lib/scatter3d" {
+  const trace: import("plotly.js").PlotlyModule;
+  export = trace;
+}

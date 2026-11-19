@@ -7,9 +7,14 @@ import threading
 import uvicorn
 import json
 
-from copula_model import run_copula_model_api
-from hmm_model import run_hmm_model
-from db import save_dcc_run, get_recent_runs, get_run_timeseries
+try:
+    from .copula_model import run_copula_model_api
+    from .hmm_model import run_hmm_model
+    from .db import save_dcc_run, get_recent_runs, get_run_timeseries
+except ImportError:
+    from copula_model import run_copula_model_api
+    from hmm_model import run_hmm_model
+    from db import save_dcc_run, get_recent_runs, get_run_timeseries
 
 app = FastAPI(title="DCC-GARCH Correlation API", version="2.0")
 

@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { pythonBackendUrl } from '@/app/lib/backendUrl';
 
 export const dynamic = 'force-dynamic';
-const host = process.env.NEXT_PUBLIC_BACKEND_IP || '127.0.0.1';
-const protocol = process.env.NEXT_PUBLIC_BACKEND_PROTOCOL || 'http';
 const allowedGet = /^(status|transactions(?:\/[A-Za-z0-9:%._-]+)?|summary|timeline|issuers|export\.csv|sync\/[a-f0-9]{32})$/;
 const allowedPost = /^(sync|sync\/[a-f0-9]{32}\/cancel)$/;
 
@@ -16,7 +15,7 @@ async function proxy(req: NextRequest) {
     return NextResponse.json({ detail: 'Sync request too large' }, { status: 413 });
   }
   try {
-    const response = await fetch(`${protocol}://${host}:8017/api/insider/${suffix}${req.nextUrl.search}`, {
+    const response = await fetch(`${pythonBackendUrl(8017)}/api/insider/${suffix}${req.nextUrl.search}`, {
       method: req.method, body, headers: body ? { 'Content-Type': 'application/json' } : undefined,
       cache: 'no-store', signal: AbortSignal.timeout(120_000),
     });

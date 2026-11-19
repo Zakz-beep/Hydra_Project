@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
+import Web3Provider from "@/app/providers/Web3Provider";
 
 export const viewport: Viewport = {
   width: 'device-width',
@@ -15,7 +16,11 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className="dark">
-      <body className="bg-zinc-950 antialiased">{children}</body>
+      <body className="bg-zinc-950 antialiased">
+        <Web3Provider>
+          {children}
+        </Web3Provider>
+      </body>
     </html>
   );
 }

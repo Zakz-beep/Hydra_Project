@@ -3,7 +3,7 @@
 
 import { useState, useEffect, KeyboardEvent, useRef } from "react";
 
-const PRESETS = ["^GSPC", "^NDX", "QQQ", "SPY", "NQ=F", "BBRI.JK", "TLKM.JK"];
+const PRESETS = ["SPY", "SPX", "QQQ", "NDX", "VIX", "IWM", "NVDA", "TSLA"];
 
 interface TickerInputProps {
   value:    string;

@@ -7,7 +7,7 @@ const entryId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math
 const STORAGE = 'vrp.terminal.commands.v1';
 type Entry = { id: string; state: NavigationState };
 type Trail = { entries: Entry[]; index: number };
-export function useTerminalNavigation(initialPage: TerminalPage = 'vrp', initialTicker = 'SPY') {
+export function useTerminalNavigation(initialPage: TerminalPage = 'gex', initialTicker = 'SPY') {
   const initial = { page: initialPage, ticker: initialTicker };
   const [active, setActive] = useState<NavigationState>(initial);
   const activeRef = useRef(active);

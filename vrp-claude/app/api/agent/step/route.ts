@@ -38,60 +38,6 @@ const TOOL_SCHEMAS = [
   {
     type: "function" as const,
     function: {
-      name: "get_regime",
-      description: "Mengambil hasil deteksi regime pasar menggunakan model GRU. Mengembalikan Bull / Bear / Transitional.",
-      parameters: {
-        type: "object",
-        properties: { ticker: { type: "string", description: "Ticker yang didukung: SPY, QQQ, IWM, TSLA" } },
-        required: ["ticker"],
-      },
-    },
-  },
-  {
-    type: "function" as const,
-    function: {
-      name: "get_vrp",
-      description: "Mengambil data Volatility Risk Premium (VRP) — selisih IV vs RV, HAR-RV forecast, Z-Score.",
-      parameters: {
-        type: "object",
-        properties: { ticker: { type: "string", description: "Ticker saham, contoh: SPY, QQQ, AAPL" } },
-        required: ["ticker"],
-      },
-    },
-  },
-  {
-    type: "function" as const,
-    function: {
-      name: "get_vol_forecast",
-      description: "Mengambil forecast volatilitas menggunakan HAR-RV, HAR-CJ, Kalman, dan HMM regime.",
-      parameters: {
-        type: "object",
-        properties: { ticker: { type: "string", description: "Ticker saham" } },
-        required: ["ticker"],
-      },
-    },
-  },
-  {
-    type: "function" as const,
-    function: {
-      name: "execute_paper_trade",
-      description: "Mengeksekusi paper trade. HANYA jika user meminta eksplisit.",
-      parameters: {
-        type: "object",
-        properties: {
-          ticker: { type: "string" },
-          side: { type: "string", enum: ["BUY", "SELL"] },
-          quantity: { type: "number" },
-          price: { type: "number" },
-          reason: { type: "string" },
-        },
-        required: ["ticker", "side", "quantity", "price", "reason"],
-      },
-    },
-  },
-  {
-    type: "function" as const,
-    function: {
       name: "web_search",
       description: "Mencari berita finansial atau info makroekonomi terbaru dari internet.",
       parameters: {
@@ -126,78 +72,6 @@ const TOOL_SCHEMAS = [
           ticker: { type: "string", description: "Ticker terkait jika ada" },
         },
         required: ["category", "content"],
-      },
-    },
-  },
-  {
-    type: "function" as const,
-    function: {
-      name: "get_market_history",
-      description: "Mengambil data historis OHLCV (Open, High, Low, Close, Volume) untuk ticker instrumen keuangan seperti SPY, QQQ, TSLA, ^GSPC (S&P 500), atau ^VIX (VIX Index). Mendukung interval 5m, 15m, 1h, 4h (resampled), dan 1d.",
-      parameters: {
-        type: "object",
-        properties: {
-          ticker: { type: "string", description: "Ticker simbol instrumen, contoh: SPY, QQQ, AAPL, ^GSPC, ^VIX" },
-          interval: { type: "string", enum: ["5m", "15m", "1h", "4h", "1d"], description: "Interval candle. Pilihan: 5m, 15m, 1h, 4h, 1d" },
-          period: { type: "string", description: "Jangka waktu data historis, contoh: '5d', '30d', '60d', '1y'" },
-        },
-        required: ["ticker", "interval"],
-      },
-    },
-  },
-  {
-    type: "function" as const,
-    function: {
-      name: "tune_hmm_model",
-      description: "Melatih (tune/racik) model HMM (Hidden Markov Model) secara dinamis dengan kustomisasi fitur, jumlah state, jenis kovarians, dan hyperparameter lainnya untuk analisis regime pasar yang paling optimal.",
-      parameters: {
-        type: "object",
-        properties: {
-          ticker: { type: "string", description: "Ticker saham atau indeks, contoh: SPY, QQQ, TSLA, ^GSPC, ^VIX" },
-          features: {
-            type: "array",
-            items: {
-              type: "string",
-              enum: ["returns", "volatility_5", "volatility_10", "volatility_22", "range", "volume_change", "ma_ratio_5_22"],
-            },
-            description: "Daftar fitur kuantitatif untuk melatih HMM. Rekomendasi pilih 2-4 fitur saja.",
-          },
-          n_components: {
-            type: "number",
-            description: "Jumlah state/regime pasar yang ingin dideteksi (antara 2 sampai 5). Rekomendasi coba 2 atau 3.",
-          },
-          covariance_type: {
-            type: "string",
-            enum: ["diag", "full", "spherical", "tied"],
-            description: "Tipe kovarians untuk matriks emisi. Pilihan: diag (default), full, spherical, tied.",
-          },
-          period: {
-            type: "string",
-            description: "Jangka waktu data historis yfinance, contoh: '1y', '2y', '5y' (default: '2y').",
-          },
-          interval: {
-            type: "string",
-            enum: ["1d", "1h", "15m"],
-            description: "Interval data historis, pilihan: '1d' (default), '1h', '15m'.",
-          },
-        },
-        required: ["ticker", "features", "n_components"],
-      },
-    },
-  },
-  {
-    type: "function" as const,
-    function: {
-      name: "get_price_action",
-      description: "Mengambil analisis Price Action real-time (candlestick patterns, EMA crossover, support/resistance key levels, Bollinger squeeze) untuk ticker tertentu.",
-      parameters: {
-        type: "object",
-        properties: {
-          ticker: { type: "string", description: "Ticker simbol instrumen, contoh: SPY, QQQ, AAPL, TSLA" },
-          interval: { type: "string", enum: ["5m", "15m", "1h", "4h", "1d"], description: "Interval candle. Pilihan: 5m, 15m, 1h, 4h, 1d (default: 15m)" },
-          period: { type: "string", description: "Jangka waktu data historis, contoh: '5d', '30d' (default: 5d)" },
-        },
-        required: ["ticker"],
       },
     },
   },

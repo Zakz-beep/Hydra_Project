@@ -1,7 +1,7 @@
 'use client';
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { AreaSeries, BarSeries, CandlestickSeries, ColorType, createChart, createSeriesMarkers, HistogramSeries, LineSeries, LineStyle, type ISeriesMarkersPluginApi, type SeriesMarkerBar, type IChartApi, type ISeriesApi, type SeriesType, type Time, type UTCTimestamp } from 'lightweight-charts';
-import { Bar, Drawing, Plot, Study, StudyResult, Tool } from '../../../lib/chart-studio/types';
+import { Bar, Drawing, Plot, Point, Study, StudyResult, Tool } from '../../../lib/chart-studio/types';
 import DrawingLayer from './DrawingLayer';
 import { resolvePlotStyle, plotColor } from '../../../lib/chart-studio/plotStyle';
 import { ChartAppearance } from '../../../lib/chart-studio/appearance';
@@ -159,5 +159,17 @@ export default forwardRef<ChartHandle, Props>(function StudioChart(p, ref) {
     const style = resolvePlotStyle(v, s.styles?.[v.id]);
     return { id: 'study:' + s.id + ':' + v.id, type: 'rectangle' as const, color: style.color, hidden: !style.visible, lineWidth: style.width, lineStyle: style.dash, fillOpacity: style.fillOpacity / 100, opacity: style.opacity / 100, points: [{ time: v.value!, price: v.top! }, { time: v.endTime!, price: v.bottom! }], locked: true, text: style.title };
   }));
-  return <div className="cs-chart-wrap"><div ref={host} className="cs-chart-canvas" />{chart.current && price.current && <DrawingLayer key={p.instrumentKey} intervalSeconds={p.intervalSeconds} stayInDrawing={p.stayInDrawing} chart={chart.current} series={price.current} bars={p.bars} drawings={p.drawings} overlays={boxes} tool={p.tool} color={p.color} magnet={p.magnet} onChange={p.onDrawings} onTool={p.onTool} revision={revision} />}</div>;
+  const fills = p.studies.filter(s => s.enabled).flatMap(s => {
+    const studyRes = p.results[s.id];
+    if (!studyRes?.fills?.length) return [];
+    return studyRes.fills.map(f => {
+      const upPlot = studyRes.plots.find(pl => pl.id === f.upperId);
+      const dnPlot = studyRes.plots.find(pl => pl.id === f.lowerId);
+      if (!upPlot || !dnPlot) return null;
+      const upperPoints = upPlot.data.filter(d => d.value != null).map(d => ({ time: d.time, price: d.value! }));
+      const lowerPoints = dnPlot.data.filter(d => d.value != null).map(d => ({ time: d.time, price: d.value! }));
+      return { upperPoints, lowerPoints, color: f.color, opacity: f.opacity };
+    }).filter(Boolean) as { upperPoints: Point[]; lowerPoints: Point[]; color: string; opacity?: number }[];
+  });
+  return <div className="cs-chart-wrap"><div ref={host} className="cs-chart-canvas" />{chart.current && price.current && <DrawingLayer key={p.instrumentKey} intervalSeconds={p.intervalSeconds} stayInDrawing={p.stayInDrawing} chart={chart.current} series={price.current} bars={p.bars} drawings={p.drawings} overlays={boxes} fills={fills} tool={p.tool} color={p.color} magnet={p.magnet} onChange={p.onDrawings} onTool={p.onTool} revision={revision} />}</div>;
 });

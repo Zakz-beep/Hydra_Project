@@ -28,6 +28,7 @@ const AI = dynamic(() => import("./GreeksAIAnalysis"), { loading });
 const Chat = dynamic(() => import("./GreeksAgentChat"), { loading });
 const OITimeline = dynamic(() => import("./OIExpiryTimeline"), { loading });
 const OIChange = dynamic(() => import("./OIChangeTracker"), { loading });
+const VolumeOi = dynamic(() => import("./VolumeOiAnalysis"), { ssr: false, loading });
 const ExpectedMove = dynamic(() => import("./ExpectedMove"), { loading });
 const Bounce = dynamic(() => import("./GammaBounceScore"), { loading });
 const VVIX = dynamic(() => import("./VVIXReplicator"), { loading });
@@ -35,13 +36,15 @@ const DependencyGraph = dynamic(() => import("./GreeksDependencyGraph"), { ssr: 
 
 const EtfConstituents = dynamic(() => import("./EtfConstituentPanel"), { loading });
 const RvVix = dynamic(() => import("./RvVixPanel"), { ssr: false, loading });
+const NeonHistory = dynamic(() => import("./NeonDbOptionsHistory"), { ssr: false, loading });
 
-const tabs = ["Overview", "Strikes", "Contracts", "Surfaces", "Hedge flow", "Vanna lab", "Open interest", "Scenarios", "Unusual flow", "ETF constituents", "RV vs VIX", "History", "Backtest", "Signals", "AI research"] as const;
+const tabs = ["Overview", "Strikes", "Contracts", "Surfaces", "Hedge flow", "Vanna lab", "Open interest", "Volume (Vol/OI)", "Scenarios", "Unusual flow", "ETF constituents", "RV vs VIX", "Neon DB History", "History", "Backtest", "Signals", "AI research"] as const;
 type Tab = typeof tabs[number];
-const presets = ["SPY", "QQQ", "IWM", "AAPL", "NVDA", "TSLA", "DIA", "AMD"];
+const presets = ["SPY", "SPX", "QQQ", "NDX", "VIX", "IWM", "NVDA", "TSLA"];
 const descriptions: Record<Tab, string> = {
   "ETF constituents": "Compare ETF holdings, return relationships and independent options exposure.",
   "RV vs VIX": "S&P 500 realized and implied volatility with explicit 30-calendar-day horizons.",
+  "Neon DB History": "Query, inspect, and compare historical options inventory, GEX, and chain snapshots stored in Neon PostgreSQL.",
   Overview: "Model exposure from the eligible options sample; not observed dealer positions.",
   Strikes: "Explore individual contracts and export your filtered chain.",
   Contracts: "Inspect one contract: historical candles, quotes, Greeks and selected-contract streaming.",
@@ -49,6 +52,7 @@ const descriptions: Record<Tab, string> = {
   "Hedge flow": "Follow automatic price / native IV updates and modeled hedge changes, or explore manual scenarios.",
   "Vanna lab": "Map assumed IV-driven hedge pressure by strike and monitor one contract's indicative IV.",
   "Open interest": "Follow expiry concentrations and changes in positioning.",
+  "Volume (Vol/OI)": "Analyze Alpaca option daily bar volume, open interest, and Vol/OI turnover ratio across strikes and expiries.",
   Scenarios: "Explore model sensitivity to price, volatility and time.",
   "Unusual flow": "Investigate unusual activity across the options chain.",
   History: "Explore Alpaca contract price history, MarketData EOD research or captured snapshots.",
@@ -62,7 +66,7 @@ export default function GreeksWorkspace({ ticker, onTickerChange }: { ticker: st
   const [hedgeLive, setHedgeLive] = useState(true);
   const [selectedContract, setSelectedContract] = useState<string | null>(null);
   const researchView = tab === "History" || tab === "Backtest" || tab === "Signals" ? tab : null;
-  const independentView = Boolean(researchView) || tab === "ETF constituents" || tab === "RV vs VIX";
+  const independentView = Boolean(researchView) || tab === "ETF constituents" || tab === "RV vs VIX" || tab === "Neon DB History";
   const { data, error, loading: busy, autoRefresh, setAutoRefresh, lastChecked, refresh } = useGreeksSnapshot(ticker, tab === 'Hedge flow' && hedgeLive);
   const refreshSource = useCallback(() => { void refresh(true); }, [refresh]);
   const regime = data ? (data.total_net_gex > 0 ? "Positive gamma" : data.total_net_gex < 0 ? "Negative gamma" : "Neutral gamma") : "Awaiting snapshot";
@@ -112,7 +116,20 @@ export default function GreeksWorkspace({ ticker, onTickerChange }: { ticker: st
         <span className="flex items-center gap-3 text-base text-zinc-100"><span className="rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-sm">{ticker}</span><span className="text-xl font-semibold">{data ? `$${data.spot.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—"}</span></span>
         <span className={data && data.total_net_gex > 0 ? "text-emerald-400" : data && data.total_net_gex < 0 ? "text-red-400" : "text-zinc-400"}>{regime}</span>
         {data && <span className={data.data_source === "live" ? "text-zinc-300" : "text-amber-400"}>{data.data_source === "live" ? data.provenance ? `Alpaca · ${data.provenance.feed}` : "Legacy provider data" : data.data_source === "mixed" ? "Mixed provider + synthetic" : "Synthetic demo data"}</span>}
+        {data?.provenance?.is_index_proxy && (
+          <span className="rounded bg-cyan-950/80 border border-cyan-500/50 px-2 py-0.5 text-[11px] font-semibold text-cyan-300 shadow-sm">
+            Index Proxy ({data.provenance.proxy_symbol} · {data.provenance.proxy_multiplier}x)
+          </span>
+        )}
       </div>
+      {data?.provenance?.is_index_proxy && (
+        <div className="mt-2 flex items-center gap-2 text-[11px] text-cyan-300/90 bg-cyan-950/30 border border-cyan-800/40 rounded px-2.5 py-1">
+          <span>⚡</span>
+          <span>
+            <strong>{data.provenance.index_name || ticker}</strong>: Proxied from Alpaca <strong>{data.provenance.proxy_symbol}</strong> options ({data.provenance.proxy_multiplier}x scale). Spot and strikes represent index-equivalent levels.
+          </span>
+        </div>
+      )}
       {data && <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-mono text-zinc-400">
         <span>Snapshot: {data.timestamp.replace("T", " ").slice(0, 19)} (server time)</span>
         <span>Cache: {data.cache ? data.cache.stale ? "stale" : "fresh" : "unknown"}{data.cache?.refreshing ? " · refreshing" : ""}</span>
@@ -137,6 +154,7 @@ export default function GreeksWorkspace({ ticker, onTickerChange }: { ticker: st
     <div role="tabpanel" id="greeks-panel" aria-labelledby={`greeks-tab-${tab.replaceAll(" ", "-")}`} className="min-w-0" key={ticker}>
       {tab === "ETF constituents" && <EtfConstituents initialTicker={ticker} />}
       {tab === "RV vs VIX" && <RvVix />}
+      {tab === "Neon DB History" && <NeonHistory key={ticker} initialTicker={ticker} />}
       {researchView && <GreeksResearchPanel ticker={ticker} view={researchView} />}
       {!researchView && !independentView && !data && busy && <div role="status" aria-label="Loading Greeks snapshot" className="grid grid-cols-2 gap-3 sm:grid-cols-3">{Array.from({ length: 6 }, (_, i) => <div key={i} className="h-28 animate-pulse rounded-xl bg-zinc-900" />)}<p className="col-span-full text-sm text-zinc-400">Mengambil chain opsi dan menghitung exposure…</p></div>}
       {!researchView && !independentView && !data && !busy && <p className="rounded-xl border border-zinc-800 p-8 text-center text-zinc-400">Snapshot belum tersedia. Pilih ticker atau coba lagi.</p>}
@@ -150,6 +168,7 @@ export default function GreeksWorkspace({ ticker, onTickerChange }: { ticker: st
           sourceError={error || data.cache?.refresh_error || null} onRefresh={refreshSource} />}
         {tab === "Vanna lab" && <Vanna data={data} />}
         {tab === "Open interest" && <div className="space-y-4"><OITimeline data={data} /><OIChange ticker={ticker} spot={data.spot} greeksData={data} /></div>}
+        {tab === "Volume (Vol/OI)" && <VolumeOi data={data} onOpenContract={symbol => { setSelectedContract(symbol); setTab("Contracts"); }} />}
         {tab === "Scenarios" && <div className="space-y-4"><Simulator ticker={ticker} greeksData={data} /><ExpectedMove ticker={ticker} /><Bounce ticker={ticker} /><VVIX /></div>}
         {tab === "Unusual flow" && <Unusual ticker={ticker} />}
         {tab === "AI research" && <div className="space-y-4"><AI greeksData={data} ticker={ticker} /><Chat ticker={ticker} /><DependencyGraph /></div>}

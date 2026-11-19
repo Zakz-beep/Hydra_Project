@@ -1,9 +1,6 @@
 // app/api/greeks/backtest/route.ts
 import { NextRequest, NextResponse } from "next/server";
-
-const BACKEND_IP = process.env.NEXT_PUBLIC_BACKEND_IP || "localhost";
-const BACKEND_PROTOCOL = process.env.NEXT_PUBLIC_BACKEND_PROTOCOL || "http";
-const GREEKS_API = `${BACKEND_PROTOCOL}://${BACKEND_IP}:8001`;
+import { pythonBackendUrl } from "@/app/lib/backendUrl";
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
@@ -11,7 +8,7 @@ export async function GET(req: NextRequest) {
 
   try {
     const res = await fetch(
-      `${GREEKS_API}/api/greeks/backtest?ticker=${encodeURIComponent(ticker)}`,
+      `${pythonBackendUrl(8001)}/api/greeks/backtest?ticker=${encodeURIComponent(ticker)}`,
       { cache: "no-store" }
     );
 

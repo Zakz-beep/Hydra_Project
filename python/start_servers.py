@@ -17,11 +17,8 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON_DIR = ROOT / 'python'
 # Keep the unauthenticated REPL (8011) excluded. It is not an application backend.
-apis = [('.', 'vrp_api3:app', 8000), ('.', 'greeks_api:app', 8001), ('.', 'risk_api:app', 8002),
-        ('.', 'regime_api:app', 8007), ('volatality', 'api:app', 8006), ('correlaction', 'api:app', 8004),
-        ('.', 'cot_api:app', 8008), ('dispersion', 'api:app', 8009), ('.', 'hrp_api:app', 8010),
-        ('.', 'beta_api:app', 8012), ('crypto', 'api:app', 8013), ('onchain', 'api:app', 8014), ('.', 'macro_api:app', 8015), ('.', 'agent_hub_api:app', 8016), ('.', 'insider_api:app', 8017)]
-NAMES = ['vrp', 'greeks', 'risk', 'regime', 'volatility', 'correlation', 'cot', 'dispersion', 'hrp', 'beta', 'crypto', 'onchain', 'macro', 'agenthub', 'insider']
+apis = [('.', 'greeks_api:app', 8001), ('correlaction', 'api:app', 8004), ('.', 'beta_api:app', 8012), ('.', 'insider_api:app', 8017)]
+NAMES = ['greeks', 'correlation', 'beta', 'insider']
 
 @dataclass(frozen=True)
 class Service:
@@ -88,7 +85,7 @@ def build_services(args) -> list[Service]:
     if not args.frontend_only and (not wanted or wanted & set(NAMES)):
         python = Path(args.python).resolve() if args.python else PYTHON_DIR / '.venv' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
         if not python.is_file():
-            raise ValueError(f'Python environment missing: {python}. Run uv venv python/.venv then uv pip install --python "{python}" -r python/requirements.txt')
+            raise ValueError(f'Python environment missing: {python}. Run uv sync --project python or create python/.venv')
         uv = shutil.which('uv')
         if not uv:
             raise ValueError('uv is not on PATH. Install uv or open a terminal where uv is available.')
@@ -99,7 +96,7 @@ def build_services(args) -> list[Service]:
             if not (cwd / (module.split(':')[0] + '.py')).is_file():
                 raise ValueError(f'Missing API source: {cwd / module}')
             command = [uv, 'run', '--no-project', '--no-python-downloads', '--python', str(python), '-m', 'uvicorn', module,
-                       '--host', '127.0.0.1' if name=='agenthub' else args.host, '--port', str(port), '--timeout-keep-alive', '65']
+                       '--host', args.host, '--port', str(port), '--timeout-keep-alive', '65']
             if not args.no_reload:
                 command.append('--reload')
             result.append(Service(name, port, cwd, command))
@@ -171,7 +168,7 @@ def main(include_frontend: bool = False) -> int:
     except ValueError as error:
         print(f'[ERROR] {error}', flush=True)
         return 2
-    print('\nVRP DASHBOARD | SERVICE LAUNCHER', flush=True)
+    print('\nHYDRA DASHBOARD | SERVICE LAUNCHER', flush=True)
     lan_ips = lan_addresses() if args.lan and any(s.name == 'next' for s in services) else []
     if args.lan:
         print('\n[HP / WIFI] Open in your phone browser after Next.js is READY:', flush=True)

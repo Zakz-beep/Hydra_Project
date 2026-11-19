@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), ts = require('typescript');
 require.extensions['.ts'] = (m, f) => m._compile(ts.transpileModule(fs.readFileSync(f, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, f);
-const { interpolateSmile, collectExpirySmiles, buildVolatilitySurface, screenLiveIvInput } = require('../app/lib/volatilitySurface.ts');
+const { interpolateSmile, collectExpirySmiles, buildVolatilitySurface, screenLiveIvInput, coordFromStrike, strikeFromCoord } = require('../app/lib/volatilitySurface.ts');
 const row = (strike, dte, iv, side = 'call', oi = 20) => ({ strike, dte, expiry: `2026-09-${String(dte + 5).padStart(2, '0')}`, iv, option_type: side, oi });
 const snapshot = { spot: 100, by_expiry: { 7: { strikes: [row(80, 1, .3), row(100, 1, .2), row(120, 1, .25), row(85, 5, .35), row(105, 5, .22), row(125, 5, .27)] }, 30: { strikes: [row(90, 20, .4), row(110, 20, .24), row(130, 20, .3)] } } };
 const options = { side: 'all', minOI: 10, rangePct: 30, quality: 'smooth' };
@@ -78,4 +78,84 @@ test('isolated IV spike is screened but a broad skew slope is retained', () => {
   const report = screenLiveIvInput(data, 'screened');
   assert.equal(report.isolatedSpike, 1);
   assert.deepEqual(report.input.by_expiry[7].strikes.map(s => s.iv), [.20, .24, .28, .32]);
+});
+
+test('SVI model calibrates per-expiry slices, builds total-variance surface, and maps moneyness coordinates', () => {
+  const spot = 100;
+  const expiries = [7, 14, 30];
+  const ks = [-0.15, -0.1, -0.05, 0, 0.05, 0.1, 0.15];
+  const by_expiry = Object.fromEntries(expiries.map((dte, idx) => {
+    const t = dte / 365;
+    const baseVar = (0.20 + idx * 0.02) ** 2 * t;
+    const strikes = ks.map(k => {
+      const strike = Number((spot * Math.exp(k)).toFixed(2));
+      const iv = Math.sqrt((baseVar + 0.015 * t * (-0.6 * k + Math.hypot(k, 0.1))) / t);
+      return row(strike, dte, iv, k < 0 ? 'put' : 'call', 150);
+    });
+    return [dte, { strikes }];
+  }));
+  const chain = { spot, by_expiry };
+
+  const gridMon = buildVolatilitySurface(chain, { side: 'all', minOI: 10, rangePct: 15, quality: 'smooth', model: 'svi', axisMode: 'moneyness' });
+  assert.equal(gridMon.reason, undefined);
+  assert.equal(gridMon.modelUsed, 'svi');
+  assert.equal(gridMon.axisMode, 'moneyness');
+  assert.ok(gridMon.svi && gridMon.svi.calibratedCount === 3);
+  assert.ok(gridMon.svi.avgRmsePp < 0.15, `expected tight SVI fit RMSE < 0.15 pp, got ${gridMon.svi.avgRmsePp}`);
+  assert.equal(gridMon.svi.calendarFree, true);
+  assert.ok(gridMon.x[0] >= 85 && gridMon.x.at(-1) <= 115);
+  assert.equal(gridMon.xStrikes.length, gridMon.x.length);
+  // k = +0.15 (~116.18) lies outside ±15% of spot (115), leaving 6 strikes x 3 expiries = 18 observed points inside range
+  assert.ok(gridMon.observedPoints && gridMon.observedPoints.length === 18);
+  assert.ok(gridMon.observedPoints.every(p => p.strike >= 85 && p.strike <= 115));
+  assert.ok(gridMon.z.flat().every(v => Number.isFinite(v) && v > 0));
+
+  const gridLog = buildVolatilitySurface(chain, { side: 'all', minOI: 10, rangePct: 15, quality: 'fast', model: 'svi', axisMode: 'log_moneyness' });
+  assert.equal(gridLog.axisMode, 'log_moneyness');
+  assert.equal(gridLog.z.length, 24);
+  assert.equal(gridLog.z[0].length, 48);
+  assert.ok(gridLog.x[0] < 0 && gridLog.x.at(-1) > 0);
+
+  for (const mode of ['strike', 'moneyness', 'log_moneyness']) {
+    const coord = coordFromStrike(110, 100, mode);
+    const back = strikeFromCoord(coord, 100, mode);
+    assert.ok(Math.abs(back - 110) < 1e-6);
+  }
+});
+
+test('SSVI and eSSVI surface models calibrate full term structure and support side-by-side comparison', () => {
+  const spot = 100;
+  const expiries = [7, 14, 30];
+  const ks = [-0.14, -0.1, -0.05, 0, 0.05, 0.1, 0.14];
+  const by_expiry = Object.fromEntries(expiries.map((dte, idx) => {
+    const t = dte / 365;
+    const baseVar = (0.19 + idx * 0.025) ** 2 * t;
+    const rho = -0.75 + idx * 0.15;
+    const psi = 0.028 + idx * 0.022;
+    const strikes = ks.map(k => {
+      const strike = Number((spot * Math.exp(k)).toFixed(2));
+      const x = (psi / baseVar) * k + rho;
+      const w = 0.5 * baseVar * (1 + rho * (psi / baseVar) * k + Math.hypot(x, Math.sqrt(1 - rho * rho)));
+      const iv = Math.sqrt(w / t);
+      return row(strike, dte, iv, k < 0 ? 'put' : 'call', 150);
+    });
+    return [dte, { strikes }];
+  }));
+  const chain = { spot, by_expiry };
+
+  const gridSsvi = buildVolatilitySurface(chain, { side: 'all', minOI: 10, rangePct: 15, quality: 'fast', model: 'ssvi', axisMode: 'moneyness' });
+  assert.equal(gridSsvi.reason, undefined);
+  assert.equal(gridSsvi.modelUsed, 'ssvi');
+  assert.ok(gridSsvi.svi && gridSsvi.svi.branch === 'ssvi');
+  assert.ok(gridSsvi.svi.ssviGlobal);
+  assert.equal(gridSsvi.svi.calendarFree, true);
+  assert.ok(gridSsvi.z.flat().every(v => Number.isFinite(v) && v > 0));
+
+  const gridEssvi = buildVolatilitySurface(chain, { side: 'all', minOI: 10, rangePct: 15, quality: 'fast', model: 'essvi', axisMode: 'log_moneyness' });
+  assert.equal(gridEssvi.reason, undefined);
+  assert.equal(gridEssvi.modelUsed, 'essvi');
+  assert.ok(gridEssvi.svi && gridEssvi.svi.branch === 'essvi');
+  assert.equal(gridEssvi.svi.calendarFree, true);
+  assert.ok((gridEssvi.svi.avgRmsePp ?? 99) <= (gridSsvi.svi.avgRmsePp ?? 99) + 0.05);
+  assert.ok(gridEssvi.z.flat().every(v => Number.isFinite(v) && v > 0));
 });

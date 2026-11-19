@@ -1,0 +1,39 @@
+[project]
+name = "hydra-quant-backend"
+version = "0.1.0"
+description = "Lean FastAPI backend for The Greeks, Correlation (DCC), Beta, and Insider Activity dashboards."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "arch>=8.0.0",
+  "exchange-calendars>=4.13.2",
+  "fastapi>=0.136.1",
+  "hmmlearn>=0.3.3",
+  "msgpack>=1.2.2",
+  "numpy>=2.2.0",
+  "pandas>=2.2.0",
+  "pydantic>=2.10.0",
+  "requests>=2.32.0",
+  "scipy>=1.14.0",
+  "statsmodels>=0.14.4",
+  "tzdata>=2025.1",
+  "uvicorn>=0.34.0",
+  "websockets>=14.0",
+  "yfinance>=1.0.0",
+]
+
+[project.optional-dependencies]
+heston = ["QuantLib>=1.40"]
+
+[dependency-groups]
+dev = ["httpx>=0.27.0"]
+
+[tool.uv]
+package = false
+environments = [
+  "sys_platform == 'win32'",
+  "sys_platform == 'linux'",
+]
+
+[tool.vercel]
+entrypoint = "vercel_app:app"
+

@@ -37,22 +37,19 @@ export default function MarketOverview({ onSelectTicker }: { onSelectTicker?: (s
   const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
 
   useEffect(() => {
-    // Load tickers from API on mount
-    fetch('/api/tickers')
-      .then(res => res.json())
-      .then(json => {
-        if (json.tickers && json.tickers.length > 0) {
-          setTickers(json.tickers);
-        } else {
-          setTickers(DEFAULT_TICKERS);
+    try {
+      const saved = localStorage.getItem('hydra.market_overview.tickers.v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setTickers(parsed);
+          setTickersLoaded(true);
+          return;
         }
-        setTickersLoaded(true);
-      })
-      .catch(err => {
-        console.error("Failed to load tickers", err);
-        setTickers(DEFAULT_TICKERS);
-        setTickersLoaded(true);
-      });
+      }
+    } catch { /* fall back to defaults */ }
+    setTickers(DEFAULT_TICKERS);
+    setTickersLoaded(true);
   }, []);
 
   useEffect(() => {
@@ -111,14 +108,10 @@ export default function MarketOverview({ onSelectTicker }: { onSelectTicker?: (s
     return () => { isMounted = false; clearInterval(interval); };
   }, [tickers, tickersLoaded]);
 
-  const saveTickers = async (newTickers: TickerConfig[]) => {
+  const saveTickers = (newTickers: TickerConfig[]) => {
       setTickers(newTickers);
       try {
-          await fetch('/api/tickers', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ tickers: newTickers })
-          });
+          localStorage.setItem('hydra.market_overview.tickers.v1', JSON.stringify(newTickers));
       } catch (err) {
           console.error("Failed to save tickers", err);
       }

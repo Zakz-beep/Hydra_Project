@@ -18,6 +18,7 @@ export interface GreeksSignals {
 
 export interface OptionsProvenance {
   provider: string; feed: string; stock_feed?: string; retrieved_at?: string; contracts_retrieved_at?: string;
+  symbol?: string; requested_symbol?: string; is_index_proxy?: boolean; proxy_symbol?: string; proxy_multiplier?: number; index_name?: string; index_label?: string;
   spot_timestamp?: string; spot_basis?: string; quote_oldest?: string; quote_newest?: string; oi_dates?: string[];
   contract_count?: number; snapshot_count?: number; eligible_contracts?: number; modeled_contracts?: number;
   asof_date?: string; listed_expiries?: string[]; mid_iv_candidates?: number; mid_iv_modeled?: number; mid_iv_solver_rejected?: number;

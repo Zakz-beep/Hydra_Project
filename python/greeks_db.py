@@ -30,7 +30,9 @@ import sqlite3
 import os
 import json
 import threading
+from pathlib import Path
 from alpaca_options import provider_status
+from runtime_paths import use_in_memory_db, writable_data_dir
 from datetime import datetime, timedelta
 from typing import Optional
 from contextlib import contextmanager
@@ -40,11 +42,19 @@ from contextlib import contextmanager
 # CONFIG
 # ════════════════════════════════════════════════════════
 
-DB_DIR  = os.path.join(os.path.dirname(__file__), "data")
 ACTIVE_FEED = provider_status()['feed']
 if ACTIVE_FEED not in ('indicative', 'opra'):
     ACTIVE_FEED = 'indicative'
-DB_PATH = os.environ.get('GREEKS_DB_PATH', os.path.join(DB_DIR, f"greeks_alpaca_{ACTIVE_FEED}.db"))
+_ENV_DB_PATH = os.environ.get('GREEKS_DB_PATH')
+if _ENV_DB_PATH:
+    DB_DIR = os.path.dirname(os.path.abspath(_ENV_DB_PATH))
+    DB_PATH = _ENV_DB_PATH
+elif use_in_memory_db():
+    DB_DIR = ":memory:"
+    DB_PATH = ":memory:"
+else:
+    DB_DIR  = str(writable_data_dir(Path(__file__).resolve().parent / "data"))
+    DB_PATH = os.path.join(DB_DIR, f"greeks_alpaca_{ACTIVE_FEED}.db")
 
 
 # ════════════════════════════════════════════════════════

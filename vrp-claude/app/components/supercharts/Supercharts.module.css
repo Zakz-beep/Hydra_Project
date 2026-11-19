@@ -1,5 +1,5 @@
 .home{--sc-text:#f1f1f1;--sc-muted:#9a9a9a;--sc-line:#363636;--sc-panel:#171717;min-height:calc(100dvh - 170px);background:#000;color:var(--sc-text);font-family:Arial,Helvetica,sans-serif;color-scheme:dark}
-.home button,.dialog button{cursor:pointer;font:inherit;color:inherit}
+:where(.home) button,:where(.dialog) button{cursor:pointer;font:inherit;color:inherit}
 .home button:focus-visible,.home a:focus-visible,.home summary:focus-visible,.home input:focus-visible,.home select:focus-visible,.dialog :focus-visible{outline:2px solid #91bfff;outline-offset:4px}
 .layoutsSection{max-width:1360px;margin:auto;padding:40px 72px 24px;min-height:260px}
 .headingRow{display:flex;align-items:center;justify-content:space-between;gap:24px;margin-bottom:24px}

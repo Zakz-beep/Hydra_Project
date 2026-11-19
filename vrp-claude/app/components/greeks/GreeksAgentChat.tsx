@@ -40,8 +40,8 @@ interface Props {
 // ─── Quick action chips ───────────────────────────────────────────────────────
 const QUICK_ACTIONS = [
   { icon: TrendingUp,  label: "Analisis posisi sekarang",        color: "text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/10" },
-  { icon: BarChart2,   label: "Cek regime & VRP",               color: "text-blue-400 border-blue-500/30 hover:bg-blue-500/10" },
-  { icon: Activity,    label: "Forecast volatilitas 5 hari",     color: "text-violet-400 border-violet-500/30 hover:bg-violet-500/10" },
+  { icon: BarChart2,   label: "Cek struktur GEX & walls",        color: "text-blue-400 border-blue-500/30 hover:bg-blue-500/10" },
+  { icon: Activity,    label: "Cek korelasi DCC & Copula",       color: "text-violet-400 border-violet-500/30 hover:bg-violet-500/10" },
   { icon: DollarSign,  label: "Berikan trade setup spesifik",    color: "text-amber-400 border-amber-500/30 hover:bg-amber-500/10" },
 ];
 
@@ -49,10 +49,7 @@ const QUICK_ACTIONS = [
 const TOOL_ICONS: Record<string, { icon: typeof BarChart2; color: string; label: string }> = {
   get_greeks:          { icon: BarChart2,  color: "text-violet-400", label: "Fetching Greeks" },
   get_greeks_by_expiry:{ icon: BarChart2,  color: "text-violet-400", label: "Greeks Breakdown" },
-  get_regime:          { icon: Activity,   color: "text-blue-400",   label: "Checking Regime" },
-  get_vrp:             { icon: TrendingUp, color: "text-emerald-400",label: "Fetching VRP" },
-  get_vol_forecast:    { icon: Zap,        color: "text-amber-400",  label: "Vol Forecast" },
-  execute_paper_trade: { icon: DollarSign, color: "text-rose-400",    label: "Executing Trade" },
+  run_dcc_analysis:    { icon: Activity,   color: "text-teal-400",   label: "Running DCC Analysis" },
   web_search:          { icon: Search,     color: "text-sky-400",    label: "Searching Web" },
   fetch_webpage:       { icon: Globe,      color: "text-teal-400",   label: "Reading Webpage" },
 };
@@ -534,7 +531,7 @@ export default function GreeksAgentChat({ ticker, model }: Props) {
       }
     }
     // Strip @mention tokens from the display message
-    const cleanContent = content.replace(/@(greeks|vrp|regime|vol|trade|web|all)\b/gi, "").replace(/\s{2,}/g, " ").trim();
+    const cleanContent = content.replace(/@(greeks|web|correlation|all)\b/gi, "").replace(/\s{2,}/g, " ").trim();
     // Per-message tool override: if @mentions present, use them; else fall back to global activeTools
     const perMessageTools = mentionedKeys.size > 0
       ? Array.from(mentionedKeys)

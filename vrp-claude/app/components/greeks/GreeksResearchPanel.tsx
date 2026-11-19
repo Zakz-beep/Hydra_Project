@@ -9,20 +9,22 @@ import GreeksSignalLog from "./GreeksSignalLog";
 import dynamic from 'next/dynamic';
 const MarketDataHistory = dynamic(() => import('./MarketDataHistory'), {ssr:false});
 const AlpacaHistory = dynamic(() => import('./AlpacaHistory'), {ssr:false});
+const NeonHistory = dynamic(() => import('./NeonDbOptionsHistory'), {ssr:false});
 
 type Result = { view: "History"; data: GreeksHistoryResponse } | { view: "Backtest"; data: GreeksBacktestResponse } | { view: "Signals"; data: GreeksSignalLogResponse };
 
 export function GreeksResearchPanel({ ticker, view }: { ticker: string; view: Result["view"] }) {
-  const [dataset, setDataset] = useState('marketdata');
-  const selectedDataset = view !== 'History' && dataset === 'alpaca-history' ? 'marketdata' : dataset;
+  const [dataset, setDataset] = useState('neondb');
+  const selectedDataset = view !== 'History' && (dataset === 'alpaca-history' || dataset === 'neondb') ? 'marketdata' : dataset;
   const historical = view !== 'Signals' && selectedDataset === 'marketdata';
   const alpacaHistory = view === 'History' && selectedDataset === 'alpaca-history';
+  const neonHistory = view === 'History' && selectedDataset === 'neondb';
   return <div className="space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-800 p-3 text-xs text-zinc-400">
-      <span>{alpacaHistory ? 'Alpaca historical contract prices · native OHLC / volume · no historical OI or Greeks' : historical ? 'MarketData historical EOD · locally reconstructed Greeks · separate archive' : view === 'History' && selectedDataset === 'legacy-yahoo' ? 'Legacy Yahoo archive · original source quality retained' : 'Current Alpaca feed archive · separate from Yahoo and other feeds'}</span>
-      {view !== 'Signals' && <label>Dataset<select aria-label="Greeks history dataset" className="ml-2 rounded border border-zinc-700 bg-zinc-950 p-2 text-zinc-100" value={selectedDataset} onChange={e => setDataset(e.target.value)}><option value="marketdata">MarketData · EOD history</option>{view === 'History' && <option value="alpaca-history">Alpaca History · prices &amp; volume</option>}<option value="current">Alpaca · captured snapshots</option>{view === 'History' && <option value="legacy-yahoo">Yahoo · legacy archive</option>}</select></label>}
+      <span>{neonHistory ? 'Neon DB PostgreSQL realtime archive · query, date filters, inventory, and strike chain snapshots' : alpacaHistory ? 'Alpaca historical contract prices · native OHLC / volume · no historical OI or Greeks' : historical ? 'MarketData historical EOD · locally reconstructed Greeks · separate archive' : view === 'History' && selectedDataset === 'legacy-yahoo' ? 'Legacy Yahoo archive · original source quality retained' : 'Current Alpaca feed archive · separate from Yahoo and other feeds'}</span>
+      {view !== 'Signals' && <label>Dataset<select aria-label="Greeks history dataset" className="ml-2 rounded border border-zinc-700 bg-zinc-950 p-2 text-zinc-100" value={selectedDataset} onChange={e => setDataset(e.target.value)}><option value="neondb">Neon DB · Realtime PostgreSQL Archive</option><option value="marketdata">MarketData · EOD history</option>{view === 'History' && <option value="alpaca-history">Alpaca History · prices &amp; volume</option>}<option value="current">Alpaca · captured snapshots</option>{view === 'History' && <option value="legacy-yahoo">Yahoo · legacy archive</option>}</select></label>}
     </div>
-    {alpacaHistory ? <AlpacaHistory key={ticker} ticker={ticker}/> : historical ? <MarketDataHistory key={ticker} ticker={ticker} view={view as 'History'|'Backtest'}/> : <ResearchResult key={`${ticker}-${view}-${selectedDataset}`} ticker={ticker} view={view} dataset={selectedDataset} />}
+    {neonHistory ? <NeonHistory key={ticker} initialTicker={ticker} /> : alpacaHistory ? <AlpacaHistory key={ticker} ticker={ticker}/> : historical ? <MarketDataHistory key={ticker} ticker={ticker} view={view as 'History'|'Backtest'}/> : <ResearchResult key={`${ticker}-${view}-${selectedDataset}`} ticker={ticker} view={view} dataset={selectedDataset} />}
   </div>;
 }
 

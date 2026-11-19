@@ -6,11 +6,11 @@ import styles from './Supercharts.module.css';
 const features = [
   { title: 'Screeners · Stocks', icon: Target, art: 'symbols', preview: 'Stock screener' },
   { title: 'Heatmaps · Stocks', icon: LayoutGrid, art: 'blocks', preview: 'Stock heatmap' },
-  { title: 'Calendars', icon: CalendarDays, art: 'calendar', page: 'macro' },
-  { title: 'News Flow', icon: Newspaper, art: 'news', page: 'macro' },
-  { title: 'Portfolio & Risk', icon: BriefcaseBusiness, art: 'rings', page: 'risk' },
+  { title: 'Insider Activity', icon: CalendarDays, art: 'calendar', page: 'insider' },
+  { title: 'News & Charts', icon: Newspaper, art: 'news', page: 'gp' },
+  { title: 'Beta Sensitivity', icon: BriefcaseBusiness, art: 'rings', page: 'beta' },
   { title: 'Options Research', icon: TrendingUp, art: 'line', page: 'gex' },
-  { title: 'Volatility', icon: LineChart, art: 'curve', page: 'vol' },
+  { title: 'Supercharts Studio', icon: LineChart, art: 'curve', page: 'gp' },
   { title: 'Market Correlation', icon: Globe2, art: 'globe', page: 'dcc' },
 ] as const;
 

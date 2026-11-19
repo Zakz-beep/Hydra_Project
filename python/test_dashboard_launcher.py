@@ -18,19 +18,20 @@ class LauncherTests(unittest.TestCase):
         result.update(kwargs)
         return SimpleNamespace(**result)
 
-    def test_registry_is_unique_and_excludes_repl(self):
-        self.assertEqual(len(apis), 15)
-        self.assertEqual(len(set(NAMES)), 15)
-        self.assertEqual(len({row[2] for row in apis}), 15)
-        service=build_services(self.args(only='agenthub',host='0.0.0.0'))[0]
-        self.assertEqual(service.command[service.command.index('--host')+1],'127.0.0.1')
-        self.assertEqual(apis[NAMES.index('macro')], ('.', 'macro_api:app', 8015))
+    def test_registry_is_unique_and_excludes_removed_services(self):
+        self.assertEqual(len(apis), 4)
+        self.assertEqual(len(set(NAMES)), 4)
+        self.assertEqual(len({row[2] for row in apis}), 4)
+        self.assertEqual(apis[NAMES.index('greeks')], ('.', 'greeks_api:app', 8001))
+        self.assertEqual(apis[NAMES.index('correlation')], ('correlaction', 'api:app', 8004))
+        self.assertEqual(apis[NAMES.index('beta')], ('.', 'beta_api:app', 8012))
         self.assertEqual(apis[NAMES.index('insider')], ('.', 'insider_api:app', 8017))
-        self.assertNotIn(8011, [row[2] for row in apis])
+        for removed in (8000, 8002, 8006, 8007, 8008, 8009, 8010, 8011, 8013, 8014, 8015, 8016):
+            self.assertNotIn(removed, [row[2] for row in apis])
 
     def test_plan_uses_one_environment_for_all_apis(self):
         services = build_services(self.args())
-        self.assertEqual(len(services), 16)
+        self.assertEqual(len(services), 5)
         for service in services[:-1]:
             self.assertIn('--no-project', service.command)
             self.assertIn('--no-python-downloads', service.command)

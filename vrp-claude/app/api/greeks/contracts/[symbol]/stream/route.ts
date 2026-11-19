@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { pythonBackendUrl } from '@/app/lib/backendUrl';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -10,9 +11,7 @@ export async function GET(req: NextRequest, { params }: { params: { symbol: stri
   req.signal.addEventListener('abort', disconnect, {once:true});
   const timeout = setTimeout(disconnect, 20_000);
   try {
-    const host = process.env.NEXT_PUBLIC_BACKEND_IP || 'localhost';
-    const protocol = process.env.NEXT_PUBLIC_BACKEND_PROTOCOL || 'http';
-    const upstream = await fetch(`${protocol}://${host}:8001/api/greeks/contracts/${params.symbol}/stream`, {cache:'no-store',signal:abort.signal});
+    const upstream = await fetch(`${pythonBackendUrl(8001)}/api/greeks/contracts/${params.symbol}/stream`, {cache:'no-store',signal:abort.signal});
     clearTimeout(timeout);
     if (!upstream.ok || !upstream.body) {
       disconnect(); req.signal.removeEventListener('abort',disconnect);

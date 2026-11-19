@@ -17,7 +17,7 @@ export interface Drawing { id: string; type: Exclude<Tool, 'cursor' | 'eraser'>;
 export interface Plot { id: string; kind: 'line' | 'histogram' | 'area' | 'hline' | 'marker' | 'box'; pane: string; color: string; title: string; data: { time: number; value?: number | null; text?: string }[]; value?: number; endTime?: number; top?: number; bottom?: number }
 export interface Parameter { name: string; value: number; min: number; max: number; step: number }
 export interface Study { id: string; name: string; code: string; params: Record<string, number>; enabled: boolean; auto: boolean; styles?: Record<string, Partial<import('./plotStyle').PlotStyle>> }
-export interface StudyResult { plots: Plot[]; inputs: Parameter[]; duration: number; logs: string[]; context: string; code: string; params: Record<string, number> }
+export interface StudyResult { plots: Plot[]; inputs: Parameter[]; duration: number; logs: string[]; context: string; code: string; params: Record<string, number>; fills?: { upperId: string; lowerId: string; color: string; opacity?: number }[]; summary?: Record<string, any> }
 export interface Workspace { version: 1; name: string; instrument: Instrument; interval: Interval; drawings: Record<string, Drawing[]>; studies: Study[]; watchlist: Instrument[]; light: boolean; appearance?: import('./appearance').ChartAppearance; greeks?: { enabled: boolean; ticker: string }; chartType?: string; logScale?: boolean; compare?: { key: string; interval: Interval }; viewport?: { key: string; from: number; to: number } }
 export const keyOf = (i: Instrument) => `${i.provider}:${i.symbol}${i.provider === 'alpaca' ? ':' + (i.feed || 'iex') : ''}`;
 export function marketQuery(i: Instrument, interval: Interval) {

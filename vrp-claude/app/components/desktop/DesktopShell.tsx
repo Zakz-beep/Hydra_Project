@@ -1,7 +1,7 @@
 'use client';
 import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
 import dynamic from 'next/dynamic';
-import { ChartCandlestick, GitFork, Grid2X2, Home, Minus, Network, Plus, SlidersHorizontal, Square, TrendingUp, X } from 'lucide-react';
+import { ChartCandlestick, FileSearch, Grid2X2, Home, Minus, Network, Plus, SlidersHorizontal, Square, TrendingUp, X } from 'lucide-react';
 import SuperchartsHome from '../supercharts/SuperchartsHome';
 import { type ChartLayout, workspaceKey } from '../../lib/supercharts';
 import styles from './Desktop.module.css';
@@ -12,13 +12,13 @@ const Chart = dynamic(() => import('../bloomberg/TerminalChartPage'), { ssr: fal
 const Greeks = dynamic(() => import('../greeks/GreeksWorkspace'), { ssr: false, loading });
 const Correlations = dynamic(() => import('../dcc/DCCDashboard'), { ssr: false, loading });
 const Beta = dynamic(() => import('../beta/BetaDashboard'), { ssr: false, loading });
-const Dispersion = dynamic(() => import('../dispersion/DispersionDashboard'), { ssr: false, loading });
+const Insider = dynamic(() => import('../insider/InsiderDashboard'), { ssr: false, loading });
 const modules = [
   { id: 'chart', name: 'Chart', caption: 'Price & volume', icon: ChartCandlestick },
   { id: 'greeks', name: 'The Greeks', caption: 'Options exposure', icon: SlidersHorizontal },
   { id: 'correlations', name: 'Correlations', caption: 'DCC research', icon: Network },
   { id: 'beta', name: 'Beta', caption: 'Market sensitivity', icon: TrendingUp },
-  { id: 'dispersion', name: 'Dispersion', caption: 'ETF & constituents', icon: GitFork },
+  { id: 'insider', name: 'Insider Activity', caption: 'SEC filings & ownership', icon: FileSearch },
 ] as const;
 type Module = typeof modules[number]['id'];
 type Tab = { id: string; module: Module; title: string; ticker: string; layout?: ChartLayout };
@@ -78,7 +78,7 @@ export default function DesktopShell() {
           {tab.module === 'greeks' && <Greeks ticker={tab.ticker} onTickerChange={changeTicker} />}
           {tab.module === 'correlations' && <Correlations />}
           {tab.module === 'beta' && <Beta />}
-          {tab.module === 'dispersion' && <Dispersion />}
+          {tab.module === 'insider' && <Insider ticker={tab.ticker} onTickerChange={changeTicker} />}
         </WorkspaceBoundary>
       </section>}
     </main>

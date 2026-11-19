@@ -1,0 +1,44 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "web": {
+      "root": "vrp-claude",
+      "framework": "nextjs",
+      "installCommand": "npm install",
+      "buildCommand": "npm run setup:chart-python && npm run build",
+      "bindings": [
+        {
+          "type": "service",
+          "service": "backend",
+          "format": "url",
+          "env": "PYTHON_BACKEND_URL"
+        }
+      ]
+    },
+    "backend": {
+      "root": "python",
+      "entrypoint": "vercel_app:app",
+      "functions": {
+        "vercel_app.py": {
+          "maxDuration": 60,
+          "memory": 1024
+        }
+      }
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/dcc/:path*",
+      "destination": { "type": "service", "service": "backend" }
+    },
+    {
+      "source": "/api/beta/:path*",
+      "destination": { "type": "service", "service": "backend" }
+    },
+    {
+      "source": "/(.*)",
+      "destination": { "type": "service", "service": "web" }
+    }
+  ]
+}
+

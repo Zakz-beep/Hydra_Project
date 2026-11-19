@@ -13,9 +13,11 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, model_validator
 from alpaca_options import AlpacaOptionsProvider, OptionsDataError, DATA_URL, NY, finite, timestamp, provider_status
 from options_workspace import contract_symbol
+from runtime_paths import connect_shared_memory, use_in_memory_db, writable_data_dir
 
 router = APIRouter(prefix='/api/greeks/alpaca-history', tags=['Alpaca historical prices'])
-DB_PATH = Path(__file__).parent / 'data' / 'alpaca_price_history.db'
+DB_PATH = writable_data_dir(Path(__file__).resolve().parent / 'data') / 'alpaca_price_history.db'
+_DEFAULT_DB_PATH = DB_PATH
 VERSION = 'alpaca-trade-bars-v1'
 LIMITS = {'1Min': 7, '5Min': 31, '15Min': 62, '1Hour': 180, '1Day': 730}
 EARLIEST = date(2024, 2, 1)
@@ -148,8 +150,11 @@ def coverage(bars, req, expiry=None):
 
 
 def database():
-    DB_PATH.parent.mkdir(exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=20)
+    if DB_PATH == _DEFAULT_DB_PATH and use_in_memory_db():
+        conn = connect_shared_memory('alpaca_history')
+    else:
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(DB_PATH, timeout=20)
     conn.execute('''CREATE TABLE IF NOT EXISTS price_cache (
         cache_key TEXT PRIMARY KEY, ticker TEXT NOT NULL, captured TEXT NOT NULL, parameters TEXT NOT NULL, body TEXT NOT NULL)''')
     return conn

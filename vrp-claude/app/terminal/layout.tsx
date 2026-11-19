@@ -7,8 +7,8 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: "Chart Studio — Python Research Terminal",
-  description: "Custom Python indicators, market data and interactive chart analysis",
+  title: "Supercharts — Professional Trading Terminal",
+  description: "TradingView-grade interactive chart analysis with built-in EMA, RSI, Keltner Channel and market data",
 };
 
 export default function TerminalLayout({ children }: { children: React.ReactNode }) {

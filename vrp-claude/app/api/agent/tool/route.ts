@@ -1,21 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-
-// ─── Internal API base URLs ───────────────────────────────────────────────────
-const APIS = {
-  VRP:    "http://localhost:8000",
-  GREEKS: "http://localhost:8001",
-  RISK:   "http://localhost:8002",
-  REGIME: "http://localhost:8007",
-  VOL:    "http://localhost:8006",
-  DCC:    "http://localhost:8004",
-};
+import { pythonBackendUrl } from "../../../lib/backendUrl";
 
 // ─── Tool executor map ────────────────────────────────────────────────────────
 type ToolExecutor = (args: Record<string, unknown>) => Promise<unknown>;
 
 const TOOL_EXECUTORS: Record<string, ToolExecutor> = {
   get_greeks: async ({ ticker }) => {
-    const res = await fetch(`${APIS.GREEKS}/api/greeks/summary?ticker=${ticker}&source=cboe`, {
+    const res = await fetch(`${pythonBackendUrl(8001)}/api/greeks/summary?ticker=${ticker}&source=cboe`, {
       signal: AbortSignal.timeout(15000),
     });
     if (!res.ok) return { success: false, data: null, error: `HTTP ${res.status}` };
@@ -23,7 +14,7 @@ const TOOL_EXECUTORS: Record<string, ToolExecutor> = {
   },
 
   get_greeks_by_expiry: async ({ ticker, bucket }) => {
-    const res = await fetch(`${APIS.GREEKS}/api/greeks/expiry/${bucket}?ticker=${ticker}`, {
+    const res = await fetch(`${pythonBackendUrl(8001)}/api/greeks/expiry/${bucket}?ticker=${ticker}`, {
       signal: AbortSignal.timeout(15000),
     });
     if (!res.ok) return { success: false, data: null, error: `HTTP ${res.status}` };
@@ -38,53 +29,6 @@ const TOOL_EXECUTORS: Record<string, ToolExecutor> = {
         .slice(0, 30);
     }
     return { success: true, data };
-  },
-
-  get_regime: async ({ ticker }) => {
-    const res = await fetch(`${APIS.REGIME}/api/regime/predict?ticker=${ticker}`, {
-      signal: AbortSignal.timeout(20000),
-    });
-    if (!res.ok) return { success: false, data: null, error: `HTTP ${res.status}` };
-    const data = await res.json();
-    if (data.history) delete data.history;
-    return { success: true, data };
-  },
-
-  get_vrp: async ({ ticker }) => {
-    const res = await fetch(`${APIS.VRP}/api/vrp?ticker=${ticker}`, {
-      signal: AbortSignal.timeout(20000),
-    });
-    if (!res.ok) return { success: false, data: null, error: `HTTP ${res.status}` };
-    const data = await res.json();
-    if (data.history) delete data.history;
-    return { success: true, data };
-  },
-
-  get_vol_forecast: async ({ ticker }) => {
-    const res = await fetch(`${APIS.VOL}/api/vol/forecast?ticker=${ticker}`, {
-      signal: AbortSignal.timeout(25000),
-    });
-    if (!res.ok) return { success: false, data: null, error: `HTTP ${res.status}` };
-    const data = await res.json();
-    if (data.history) delete data.history;
-    if (data.series) delete data.series;
-    return { success: true, data };
-  },
-
-  execute_paper_trade: async ({ ticker, side, quantity, price, reason }) => {
-    const res = await fetch(`${APIS.VRP}/api/paper/trade`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ticker, side, quantity, price, reason, source: "agent" }),
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!res.ok) return { success: false, message: "Trade failed", error: `HTTP ${res.status}` };
-    const data = await res.json() as { id?: string; message?: string };
-    return {
-      success: true,
-      trade_id: data.id,
-      message: data.message ?? `${side} ${quantity} ${ticker} @ $${price} executed`,
-    };
   },
 
   web_search: async ({ query }) => {
@@ -124,62 +68,8 @@ const TOOL_EXECUTORS: Record<string, ToolExecutor> = {
     };
   },
 
-  get_market_history: async ({ ticker, interval, period }) => {
-    const params = new URLSearchParams();
-    if (ticker) params.set("ticker", ticker as string);
-    if (interval) params.set("interval", interval as string);
-    if (period) params.set("period", period as string);
-
-    const res = await fetch(`${APIS.VRP}/api/market/history?${params.toString()}`, {
-      signal: AbortSignal.timeout(20000),
-    });
-    if (!res.ok) {
-      return { success: false, error: `HTTP ${res.status} from market history api` };
-    }
-    const data = await res.json();
-    return { success: true, data };
-  },
-
-  tune_hmm_model: async ({ ticker, features, n_components, covariance_type, period, interval }) => {
-    const res = await fetch(`${APIS.VOL}/api/vol/hmm/tune`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        ticker,
-        features,
-        n_components,
-        covariance_type: covariance_type ?? "diag",
-        period: period ?? "2y",
-        interval: interval ?? "1d",
-      }),
-      signal: AbortSignal.timeout(35000),
-    });
-    if (!res.ok) {
-      const errText = await res.text().catch(() => `HTTP ${res.status}`);
-      return { success: false, error: errText };
-    }
-    const data = await res.json();
-    return { success: true, data };
-  },
-
-  get_price_action: async ({ ticker, interval, period }) => {
-    const params = new URLSearchParams();
-    if (ticker) params.set("ticker", ticker as string);
-    if (interval) params.set("interval", interval as string);
-    if (period) params.set("period", period as string);
-
-    const res = await fetch(`${APIS.VRP}/api/market/price-action?${params.toString()}`, {
-      signal: AbortSignal.timeout(20000),
-    });
-    if (!res.ok) {
-      return { success: false, error: `HTTP ${res.status} from price action api` };
-    }
-    const data = await res.json();
-    return { success: true, data };
-  },
-
   run_dcc_analysis: async ({ tickers, mode }) => {
-    const res = await fetch(`${APIS.DCC}/api/dcc/run`, {
+    const res = await fetch(`${pythonBackendUrl(8004)}/api/dcc/run`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ tickers, mode: mode ?? "4" }),

@@ -7,12 +7,15 @@ import sqlite3
 import time
 from contextlib import closing
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 from greeks_chart_data import epoch_seconds
 from greeks_levels import inventory_rows, scoped_levels
+from runtime_paths import connect_shared_memory, use_in_memory_db, writable_data_dir
 
 VERSION = 'bsm-call-positive-put-negative-v1'
-DB_PATH = os.path.join(os.path.dirname(__file__), 'data', 'options_map.db')
+DB_PATH = str(writable_data_dir(Path(__file__).resolve().parent / 'data') / 'options_map.db')
+_DEFAULT_DB_PATH = DB_PATH
 
 
 def validate_scope(scope):
@@ -78,9 +81,12 @@ class OptionsMapArchive:
         self.path = path
 
     def connect(self):
-        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
-        connection = sqlite3.connect(self.path, timeout=15)
-        connection.execute('PRAGMA journal_mode=WAL')
+        if self.path == _DEFAULT_DB_PATH and use_in_memory_db():
+            connection = connect_shared_memory('options_map')
+        else:
+            os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+            connection = sqlite3.connect(self.path, timeout=15)
+            connection.execute('PRAGMA journal_mode=WAL')
         connection.execute('''CREATE TABLE IF NOT EXISTS profiles (
             ticker TEXT NOT NULL, source TEXT NOT NULL, scope TEXT NOT NULL,
             timestamp TEXT NOT NULL, capture_time REAL NOT NULL, recorded_at REAL NOT NULL,

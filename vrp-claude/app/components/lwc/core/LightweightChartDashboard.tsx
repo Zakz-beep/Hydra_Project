@@ -12,19 +12,42 @@ import TerminalDrawingOverlay, { TerminalDrawingOverlayHandle, Drawing } from '.
 import { THEMES, THEME_IDS, getTheme, getSavedThemeId, saveThemeId, TerminalTheme } from '../core/TerminalThemes';
 import MarketOverview from '../market/MarketOverview';
 import GEXComponent from '../alternative-data/GEXComponent';
-import YieldSpreadChart from '../macro/YieldSpreadChart';
-import RealYieldChart from '../macro/RealYieldChart';
 import RiskCalculator from '../tools/RiskCalculator';
-import LegatruuDashboard from '../macro/LegatruuDashboard';
-import NetLiquidityChart from '../macro/NetLiquidityChart';
 import TransactionHistoryPanel from '../panels/TransactionHistoryPanel';
 import PerformanceMetricsPanel from '../panels/PerformanceMetricsPanel';
-import COTDashboard from '../alternative-data/COTDashboard';
 import VIXTermStructure from '../market/VIXTermStructure';
 import VVIXRatioAlert from '../market/VVIXRatioAlert';
-import HRPSizer from '../tools/HRPSizer';
 import NewsDashboard from '../market/NewsDashboard';
 import AssetMetricsPanel from '../panels/AssetMetricsPanel';
+
+const PAPER_STORAGE_KEY = 'hydra.paper.state.v1';
+
+interface StoredPaperState {
+    balance: number;
+    positions: Array<{ id: string; ticker: string; mode: 'long' | 'short'; entry_price: number; tp_price?: number; sl_price?: number; margin: number; leverage: number; qty: number; created_at: string }>;
+    history: Array<{ id: string; ticker: string; mode: 'long' | 'short'; entry_price: number; close_price: number; close_reason: string; pnl: number; margin: number; leverage: number; qty: number; opened_at: string; closed_at: string }>;
+}
+
+const loadPaperState = (): StoredPaperState => {
+    try {
+        const raw = localStorage.getItem(PAPER_STORAGE_KEY);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            return {
+                balance: typeof parsed.balance === 'number' ? parsed.balance : 10000,
+                positions: Array.isArray(parsed.positions) ? parsed.positions : [],
+                history: Array.isArray(parsed.history) ? parsed.history : [],
+            };
+        }
+    } catch { /* ignore storage errors */ }
+    return { balance: 10000, positions: [], history: [] };
+};
+
+const savePaperState = (state: StoredPaperState) => {
+    try {
+        localStorage.setItem(PAPER_STORAGE_KEY, JSON.stringify(state));
+    } catch { /* ignore storage errors */ }
+};
 
 const playOrderSound = () => {
     if (typeof window !== 'undefined') {
@@ -72,7 +95,7 @@ function LegacyLightweightChartDashboard() {
   const [showPanel, setShowPanel] = useState(true);
 
   // Navigation State
-  const [chartView, setChartView] = useState<'price' | 'macro' | 'news'>('price');
+  const [chartView, setChartView] = useState<'price' | 'news'>('price');
 
   // Market State
   const [tickerInput, setTickerInput] = useState('AAPL');
@@ -128,16 +151,10 @@ function LegacyLightweightChartDashboard() {
   }, []);
 
   React.useEffect(() => {
-      fetch('/api/paper/state')
-        .then(res => res.json())
-        .then(data => {
-            if (data.balance !== undefined) {
-                setBalance(data.balance);
-                setActivePositions(data.positions || []);
-                setTradeHistory(data.history || []);
-            }
-        })
-        .catch(console.error);
+      const saved = loadPaperState();
+      setBalance(saved.balance);
+      setActivePositions(saved.positions);
+      setTradeHistory(saved.history);
   }, []);
 
   React.useEffect(() => {
@@ -247,36 +264,30 @@ function LegacyLightweightChartDashboard() {
           if (slPerc > 0) slPrice = currentPrice * (1 + slPerc / 100);
       }
 
-      try {
-          const res = await fetch('/api/paper/trade', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                  ticker: activeTicker,
-                  mode,
-                  entry_price: currentPrice,
-                  tp_price: tpPrice,
-                  sl_price: slPrice,
-                  margin: marginInput,
-                  leverage,
-                  qty
-              })
-          });
-          const data = await res.json();
-          if (data.error) throw new Error(data.error);
-          
-          setBalance(data.new_balance);
-          setActivePositions(prev => [data.position, ...prev]);
-          playOrderSound();
-      } catch (e: any) {
-          alert("Trade failed: " + e.message);
-      }
+      const created: PaperPosition = {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          ticker: activeTicker,
+          mode,
+          entry_price: currentPrice,
+          tp_price: tpPrice,
+          sl_price: slPrice,
+          margin: marginInput,
+          leverage,
+          qty,
+          created_at: new Date().toISOString(),
+      };
+      const nextBalance = Math.max(0, balance - marginInput);
+      const nextPositions = [created, ...activePositions];
+      setBalance(nextBalance);
+      setActivePositions(nextPositions);
+      savePaperState({ balance: nextBalance, positions: nextPositions, history: tradeHistory });
+      playOrderSound();
   };
 
   // Auto Close Logic for TP/SL
   React.useEffect(() => {
       if (activePositions.length > 0 && currentPrice) {
-          activePositions.forEach(async pos => {
+          activePositions.forEach(pos => {
               if (pos.ticker !== activeTicker) return; 
               
               let shouldClose = false;
@@ -291,24 +302,31 @@ function LegacyLightweightChartDashboard() {
               }
 
               if (shouldClose) {
-                  try {
-                      const res = await fetch('/api/paper/close', {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ id: pos.id, close_price: currentPrice, close_reason: closeReason })
-                      });
-                      const data = await res.json();
-                      if (data.error) throw new Error(data.error);
-                      
-                      setBalance(data.new_balance);
-                      setActivePositions(prev => prev.filter(p => p.id !== pos.id));
-                      fetch('/api/paper/state').then(r => r.json()).then(d => setTradeHistory(d.history || []));
-                      
-                      playOrderSound();
-                      setTimeout(() => alert(`${pos.ticker} ${pos.mode.toUpperCase()} closed due to ${closeReason}!`), 100);
-                  } catch (e) {
-                      console.error("Auto close failed", e);
-                  }
+                  const pnl = pos.qty * (pos.mode === 'long' ? currentPrice - pos.entry_price : pos.entry_price - currentPrice);
+                  const closed: PaperHistory = {
+                      id: pos.id,
+                      ticker: pos.ticker,
+                      mode: pos.mode,
+                      entry_price: pos.entry_price,
+                      close_price: currentPrice,
+                      close_reason: closeReason,
+                      pnl,
+                      margin: pos.margin,
+                      leverage: pos.leverage,
+                      qty: pos.qty,
+                      opened_at: pos.created_at,
+                      closed_at: new Date().toISOString(),
+                  };
+                  const current = loadPaperState();
+                  const nextBalance = Math.max(0, current.balance + pos.margin + pnl);
+                  const nextPositions = current.positions.filter(p => p.id !== pos.id);
+                  const nextHistory = [closed, ...current.history];
+                  savePaperState({ balance: nextBalance, positions: nextPositions, history: nextHistory });
+                  setBalance(nextBalance);
+                  setActivePositions(nextPositions);
+                  setTradeHistory(nextHistory);
+                  playOrderSound();
+                  setTimeout(() => alert(`${pos.ticker} ${pos.mode.toUpperCase()} closed due to ${closeReason}!`), 100);
               }
           });
       }
@@ -320,23 +338,30 @@ function LegacyLightweightChartDashboard() {
           alert(`Please switch the chart to ${pos.ticker} to close this position manually.`);
           return;
       }
-      
-      try {
-          const res = await fetch('/api/paper/close', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ id: pos.id, close_price: currentPrice, close_reason: 'MANUAL' })
-          });
-          const data = await res.json();
-          if (data.error) throw new Error(data.error);
-          
-          setBalance(data.new_balance);
-          setActivePositions(prev => prev.filter(p => p.id !== pos.id));
-          fetch('/api/paper/state').then(r => r.json()).then(d => setTradeHistory(d.history || []));
-          playOrderSound();
-      } catch (e: any) {
-          alert("Close failed: " + e.message);
-      }
+      const closePrice = currentPrice!;
+      const pnl = pos.qty * (pos.mode === 'long' ? closePrice - pos.entry_price : pos.entry_price - closePrice);
+      const closed: PaperHistory = {
+          id: pos.id,
+          ticker: pos.ticker,
+          mode: pos.mode,
+          entry_price: pos.entry_price,
+          close_price: closePrice,
+          close_reason: 'MANUAL',
+          pnl,
+          margin: pos.margin,
+          leverage: pos.leverage,
+          qty: pos.qty,
+          opened_at: pos.created_at,
+          closed_at: new Date().toISOString(),
+      };
+      const nextBalance = Math.max(0, balance + pos.margin + pnl);
+      const nextPositions = activePositions.filter(p => p.id !== pos.id);
+      const nextHistory = [closed, ...tradeHistory];
+      savePaperState({ balance: nextBalance, positions: nextPositions, history: nextHistory });
+      setBalance(nextBalance);
+      setActivePositions(nextPositions);
+      setTradeHistory(nextHistory);
+      playOrderSound();
   };
 
   const calculatePnl = (pos: PaperPosition) => {
@@ -358,7 +383,6 @@ function LegacyLightweightChartDashboard() {
   // â”€â”€â”€ View Buttons â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   const viewButtons = [
     { id: 'price' as const, label: 'PRICE', color: theme.accent },
-    { id: 'macro' as const, label: 'MACRO', color: '#f59e0b' },
     { id: 'news' as const, label: 'NEWS', color: '#10b981' },
   ];
 
@@ -375,7 +399,7 @@ function LegacyLightweightChartDashboard() {
           <div className="flex items-center gap-2 flex-wrap">
             {/* Logo */}
             <h2 className="text-sm font-mono font-bold flex items-center gap-2" style={{ color: theme.panelText }}>
-              <span style={{ color: theme.accent }}>VRP</span>
+              <span style={{ color: theme.accent }}>HYDRA</span>
               <span
                 className="text-[10px] px-2 py-0.5 rounded uppercase tracking-wider"
                 style={{ backgroundColor: theme.accentDim, color: theme.accent }}
@@ -739,20 +763,11 @@ function LegacyLightweightChartDashboard() {
 
                     <VVIXRatioAlert />
                     <VIXTermStructure />
-                    <HRPSizer balance={balance} />
 
                     {showGex && (
                         <GEXComponent ticker={activeTicker} />
                     )}
                 </>
-            ) : chartView === 'macro' ? (
-                <div className="flex flex-col gap-6">
-                    <COTDashboard />
-                    <YieldSpreadChart />
-                    <RealYieldChart />
-                    <LegatruuDashboard />
-                    <NetLiquidityChart />
-                </div>
             ) : chartView === 'news' ? (
                 <NewsDashboard ticker={activeTicker} />
             ) : null}
@@ -806,50 +821,32 @@ function LegacyLightweightChartDashboard() {
                                   className="w-full font-mono text-xl rounded py-1 pl-6 pr-2 focus:outline-none"
                                   style={{ background: theme.background, border: `1px solid ${theme.accent}80`, color: theme.panelText }}
                                   autoFocus
-                                  onKeyDown={e => {
-                                      if (e.key === 'Escape') setIsEditingBalance(false);
-                                      if (e.key === 'Enter') {
-                                          const parsed = parseFloat(balanceInputValue);
-                                          if (!isNaN(parsed) && parsed >= 0) {
-                                              fetch('/api/paper/balance', {
-                                                  method: 'POST',
-                                                  headers: { 'Content-Type': 'application/json' },
-                                                  body: JSON.stringify({ balance: parsed })
-                                              }).then(res => res.json()).then(data => {
-                                                  if (data.status === 'success') {
-                                                      setBalance(data.new_balance);
-                                                      setIsEditingBalance(false);
-                                                  } else {
-                                                      alert("Failed to update balance: " + (data.detail || data.error));
-                                                  }
-                                              }).catch(err => alert("Error: " + err.message));
-                                          } else {
-                                              alert("Invalid balance amount");
+                                      onKeyDown={e => {
+                                          if (e.key === 'Escape') setIsEditingBalance(false);
+                                          if (e.key === 'Enter') {
+                                              const parsed = parseFloat(balanceInputValue);
+                                              if (!isNaN(parsed) && parsed >= 0) {
+                                                  setBalance(parsed);
+                                                  savePaperState({ balance: parsed, positions: activePositions, history: tradeHistory });
+                                                  setIsEditingBalance(false);
+                                              } else {
+                                                  alert("Invalid balance amount");
+                                              }
                                           }
+                                      }}
+                                  />
+                              </div>
+                              <button 
+                                  onClick={() => {
+                                      const parsed = parseFloat(balanceInputValue);
+                                      if (!isNaN(parsed) && parsed >= 0) {
+                                          setBalance(parsed);
+                                          savePaperState({ balance: parsed, positions: activePositions, history: tradeHistory });
+                                          setIsEditingBalance(false);
+                                      } else {
+                                          alert("Invalid balance amount");
                                       }
                                   }}
-                              />
-                          </div>
-                          <button 
-                              onClick={() => {
-                                  const parsed = parseFloat(balanceInputValue);
-                                  if (!isNaN(parsed) && parsed >= 0) {
-                                      fetch('/api/paper/balance', {
-                                          method: 'POST',
-                                          headers: { 'Content-Type': 'application/json' },
-                                          body: JSON.stringify({ balance: parsed })
-                                      }).then(res => res.json()).then(data => {
-                                          if (data.status === 'success') {
-                                              setBalance(data.new_balance);
-                                              setIsEditingBalance(false);
-                                          } else {
-                                              alert("Failed to update balance: " + (data.detail || data.error));
-                                          }
-                                      }).catch(e => alert("Error: " + e.message));
-                                  } else {
-                                      alert("Invalid balance amount");
-                                  }
-                              }}
                               className="p-1 rounded transition-colors"
                               style={{ background: theme.priceUp, color: '#fff' }}
                           >

@@ -97,3 +97,6 @@ python/scratch_*.py
 catatan.md
 python/annual.txt
 tasks/
+.vercel
+.env*
+.neon

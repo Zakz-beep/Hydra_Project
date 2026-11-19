@@ -3,23 +3,15 @@ import { OpenRouter } from "@openrouter/sdk";
 import { callModel, tool, stepCountIs, maxCost, createInitialState } from "@openrouter/agent";
 import { z } from "zod";
 import { getSystemPrompt } from "../../lib/systemPrompt";
+import { pythonBackendUrl } from "../../lib/backendUrl";
 import type { PersonaId } from "../../lib/personas";
 
 // ─── OpenRouter client ────────────────────────────────────────────────────────
 const client = new OpenRouter({
   apiKey: process.env.OPENROUTER_API_KEY!, // Set via .env.local — jangan hardcode di sini
   httpReferer: "http://localhost:3000",
-  appTitle: "VRP Quant Agent",
+  appTitle: "Hydra Quant Agent",
 });
-
-// ─── Internal API base URLs ───────────────────────────────────────────────────
-const APIS = {
-  VRP:     "http://localhost:8000",
-  GREEKS:  "http://localhost:8001",
-  RISK:    "http://localhost:8002",
-  REGIME:  "http://localhost:8007",
-  VOL:     "http://localhost:8006",
-};
 
 // ─── TOOLS ────────────────────────────────────────────────────────────────────
 
@@ -37,7 +29,7 @@ const getGreeksTool = tool({
   }),
   execute: async ({ ticker }) => {
     try {
-      const res = await fetch(`${APIS.GREEKS}/api/greeks/summary?ticker=${ticker}&source=cboe`, { signal: AbortSignal.timeout(15000) });
+      const res = await fetch(`${pythonBackendUrl(8001)}/api/greeks/summary?ticker=${ticker}&source=cboe`, { signal: AbortSignal.timeout(15000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       return { success: true, data };
@@ -62,7 +54,7 @@ const getGreeksByExpiryTool = tool({
   }),
   execute: async ({ ticker, bucket }) => {
     try {
-      const res = await fetch(`${APIS.GREEKS}/api/greeks/expiry/${bucket}?ticker=${ticker}`, { signal: AbortSignal.timeout(15000) });
+      const res = await fetch(`${pythonBackendUrl(8001)}/api/greeks/expiry/${bucket}?ticker=${ticker}`, { signal: AbortSignal.timeout(15000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       
@@ -77,116 +69,6 @@ const getGreeksByExpiryTool = tool({
       return { success: true, data };
     } catch (e) {
       return { success: false, data: null, error: e instanceof Error ? e.message : "Error fetching Greeks Expiry" };
-    }
-  },
-});
-
-/** Tool 2: Fetch GRU Regime detection */
-const getRegimeTool = tool({
-  name: "get_regime",
-  description: "Mengambil hasil deteksi regime pasar menggunakan model GRU (Gated Recurrent Unit). Mengembalikan: Bull / Bear / Transitional beserta probabilitas dan fitur-fitur utama. Gunakan untuk memahami arah trend pasar secara keseluruhan.",
-  inputSchema: z.object({
-    ticker: z.string().describe("Ticker saham yang didukung: SPY, QQQ, IWM, TSLA"),
-  }),
-  outputSchema: z.object({
-    success: z.boolean(),
-    data: z.unknown(),
-    error: z.string().optional(),
-  }),
-  execute: async ({ ticker }) => {
-    try {
-      const res = await fetch(`${APIS.REGIME}/api/regime/predict?ticker=${ticker}`, { signal: AbortSignal.timeout(20000) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (data.history) delete data.history;
-      return { success: true, data };
-    } catch (e) {
-      return { success: false, data: null, error: e instanceof Error ? e.message : "Error fetching regime" };
-    }
-  },
-});
-
-/** Tool 3: Fetch VRP (Volatility Risk Premium) */
-const getVrpTool = tool({
-  name: "get_vrp",
-  description: "Mengambil data Volatility Risk Premium (VRP) — selisih antara Implied Volatility dan Realized Volatility. Termasuk HAR-RV forecast, Z-Score, sinyal trading, dan riwayat historis. Gunakan untuk menilai apakah opsi mahal/murah secara relatif.",
-  inputSchema: z.object({
-    ticker: z.string().describe("Ticker saham, contoh: SPY, QQQ, AAPL"),
-  }),
-  outputSchema: z.object({
-    success: z.boolean(),
-    data: z.unknown(),
-    error: z.string().optional(),
-  }),
-  execute: async ({ ticker }) => {
-    try {
-      const res = await fetch(`${APIS.VRP}/api/vrp?ticker=${ticker}`, { signal: AbortSignal.timeout(20000) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (data.history) delete data.history;
-      return { success: true, data };
-    } catch (e) {
-      return { success: false, data: null, error: e instanceof Error ? e.message : "Error fetching VRP" };
-    }
-  },
-});
-
-/** Tool 4: Fetch Volatility forecast (HAR-RV, HMM) */
-const getVolForecastTool = tool({
-  name: "get_vol_forecast",
-  description: "Mengambil forecast volatilitas menggunakan model HAR-RV, HAR-CJ, Kalman, dan HMM regime. Mengembalikan prediksi realized volatility untuk 1, 5, 22 hari ke depan beserta komponen jump dan continuous. Gunakan untuk menilai ekspektasi volatilitas pasar.",
-  inputSchema: z.object({
-    ticker: z.string().describe("Ticker saham"),
-  }),
-  outputSchema: z.object({
-    success: z.boolean(),
-    data: z.unknown(),
-    error: z.string().optional(),
-  }),
-  execute: async ({ ticker }) => {
-    try {
-      const res = await fetch(`${APIS.VOL}/api/vol/forecast?ticker=${ticker}`, { signal: AbortSignal.timeout(25000) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (data.history) delete data.history;
-      if (data.series) delete data.series;
-      return { success: true, data };
-    } catch (e) {
-      return { success: false, data: null, error: e instanceof Error ? e.message : "Error fetching vol forecast" };
-    }
-  },
-});
-
-/** Tool 5: Execute paper trade */
-const executePaperTradeTool = tool({
-  name: "execute_paper_trade",
-  description: "Mengeksekusi paper trade secara otomatis pada sistem paper trading internal. PENTING: Hanya gunakan tool ini jika user secara eksplisit meminta Agent untuk mengeksekusi trade. Pastikan ticker, arah (BUY/SELL), jumlah saham, dan harga sudah jelas sebelum mengeksekusi.",
-  inputSchema: z.object({
-    ticker: z.string().describe("Ticker saham"),
-    side: z.enum(["BUY", "SELL"]).describe("BUY untuk long, SELL untuk short"),
-    quantity: z.number().int().positive().describe("Jumlah lembar saham"),
-    price: z.number().positive().describe("Harga eksekusi"),
-    reason: z.string().describe("Alasan singkat mengapa trade ini diambil"),
-  }),
-  outputSchema: z.object({
-    success: z.boolean(),
-    trade_id: z.string().optional(),
-    message: z.string(),
-    error: z.string().optional(),
-  }),
-  execute: async ({ ticker, side, quantity, price, reason }) => {
-    try {
-      const res = await fetch(`${APIS.VRP}/api/paper/trade`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ticker, side, quantity, price, reason, source: "agent" }),
-        signal: AbortSignal.timeout(10000),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json() as { id?: string; message?: string };
-      return { success: true, trade_id: data.id, message: data.message ?? `${side} ${quantity} ${ticker} @ $${price} executed` };
-    } catch (e) {
-      return { success: false, message: "Trade gagal dieksekusi", error: e instanceof Error ? e.message : "Error" };
     }
   },
 });
@@ -290,10 +172,6 @@ Jangan berlebihan — simpan hanya informasi yang benar-benar penting dan akan b
 const AGENT_TOOLS = [
   getGreeksTool, 
   getGreeksByExpiryTool, 
-  getRegimeTool, 
-  getVrpTool, 
-  getVolForecastTool, 
-  executePaperTradeTool,
   webSearchTool,
   fetchWebpageTool,
   saveMemoryTool,

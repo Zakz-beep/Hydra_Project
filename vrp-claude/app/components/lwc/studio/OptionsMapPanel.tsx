@@ -1,15 +1,17 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Dataset, Instrument } from '../../../lib/chart-studio/types';
-import { AlertState, LEVELS, LevelAlert, LevelLine, OptionsCapture, advanceAlerts, alertEligibility, fetchCapture, fetchMapHistory, fmt, levelLines, money } from '../../../lib/chart-studio/optionsMap';
+import { AlertState, LEVELS, LevelAlert, LevelLine, OptionsCapture, advanceAlerts, alertEligibility, fetchCapture, fetchMapHistory, fmt, levelLines, money, resolveOptionsTicker, isOptionsEligible } from '../../../lib/chart-studio/optionsMap';
 import GammaHistoryMap from './GammaHistoryMap';
 import OptionsScanner from './OptionsScanner';
 import './optionsMap.css';
 
 type Props = { instrument: Instrument; data: Dataset | null; replayTime: number | null; onLines: (lines: LevelLine[]) => void; onNotice: (message: string) => void; onInstrument: (i: Instrument) => void; onClose: () => void };
 export default function OptionsMapPanel(p: Props) {
-  const ticker = p.instrument.symbol;
-  const supported = p.instrument.provider !== 'hyperliquid' && /^[A-Z][A-Z0-9.-]{0,19}$/.test(ticker);
+  const rawSymbol = p.instrument.symbol;
+  const ticker = resolveOptionsTicker(rawSymbol);
+  const isMappedFromPerp = p.instrument.provider === 'hyperliquid' && ticker !== rawSymbol;
+  const supported = isOptionsEligible(ticker);
   const [tab, setTab] = useState('Levels'); const [scope, setScope] = useState('all');
   const [capture, setCapture] = useState<OptionsCapture | null>(null); const [history, setHistory] = useState<OptionsCapture[]>([]); const [expiries, setExpiries] = useState<string[]>([]);
   const [days, setDays] = useState(5); const [refresh, setRefresh] = useState(0); const [auto, setAuto] = useState(false); const [enabled, setEnabled] = useState(false); const [threshold, setThreshold] = useState(.25);
@@ -61,8 +63,21 @@ export default function OptionsMapPanel(p: Props) {
     <header className="om-header"><strong>OPTIONS MAP <small>MODEL RESEARCH</small></strong><nav aria-label="Options Map tabs">{['Levels', 'Heatmap', 'Scanner', 'Alerts'].map(t => <button key={t} aria-pressed={tab === t} onClick={() => setTab(t)}>{t}{t === 'Alerts' && visibleAlerts.length ? ` (${visibleAlerts.length})` : ''}</button>)}</nav><button onClick={p.onClose} aria-label="Close Options Map">×</button></header>
     <div className="om-body">
       {tab !== 'Scanner' && <>
-        <div className="om-controls"><strong>{ticker}</strong><label>Expiry<select aria-label="Options Map expiry" value={scope} onChange={e => setScope(e.target.value)}><option value="all">All eligible expiries</option><option value="0dte">0DTE · capture date</option>{Array.from(new Set([...expiries, ...(!['all', '0dte'].includes(scope) ? [scope] : [])])).map(d => <option key={d}>{d}</option>)}</select></label><button disabled={busy || !supported} onClick={() => setRefresh(n => n + 1)}>{busy ? 'Loading…' : p.replayTime != null ? 'Read archive' : 'Capture now'}</button><label><input type="checkbox" checked={auto} disabled={p.replayTime != null} onChange={e => setAuto(e.target.checked)} />Auto capture · 60s</label><label><input type="checkbox" checked={enabled} disabled={p.replayTime != null} onChange={e => setEnabled(e.target.checked)} />In-app alerts</label></div>
-        {!supported && <p className="om-message">Choose an Alpaca or Yahoo US equity chart for matching options levels. Perpetuals and indices are not mapped to different securities. The Scanner is available independently.</p>}
+        <div className="om-controls">
+          <div>
+            <strong>{ticker}</strong>
+            {isMappedFromPerp && (
+              <small style={{ display: 'block', fontSize: 10, color: 'var(--cs-accent)', marginTop: 2 }}>
+                Mapped from {rawSymbol} (Perp) → Alpaca Options
+              </small>
+            )}
+          </div>
+          <label>Expiry<select aria-label="Options Map expiry" value={scope} onChange={e => setScope(e.target.value)}><option value="all">All eligible expiries</option><option value="0dte">0DTE · capture date</option>{Array.from(new Set([...expiries, ...(!['all', '0dte'].includes(scope) ? [scope] : [])])).map(d => <option key={d} value={d}>{d}</option>)}</select></label>
+          <button disabled={busy || !supported} onClick={() => setRefresh(n => n + 1)}>{busy ? 'Loading…' : p.replayTime != null ? 'Read archive' : 'Capture now'}</button>
+          <label><input type="checkbox" checked={auto} disabled={p.replayTime != null} onChange={e => setAuto(e.target.checked)} />Auto capture · 60s</label>
+          <label><input type="checkbox" checked={enabled} disabled={p.replayTime != null} onChange={e => setEnabled(e.target.checked)} />In-app alerts</label>
+        </div>
+        {!supported && <p className="om-message">Pilih saham/ETF US (contoh: NVDA, TSLA, AAPL, SPY, QQQ) atau perpetual stock Hyperliquid (contoh: NVDAUSDT, TSLAUSDT) untuk mengambil data GEX dari Alpaca Options. Aset murni kripto (BTC, ETH, SOL) tidak memiliki kontrak opsi ekuitas US di Alpaca.</p>}
         {p.replayTime != null && <p className="om-message">Replay: only captures already recorded by {stamp(p.replayTime)} are visible. Current overlays, capture requests and alerts are paused.</p>}
         {error && <p role="alert" className="om-error">{error}</p>}
         {capture?.archive_warning && <p role="status" className="om-error">{capture.archive_warning}</p>}

@@ -3,7 +3,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer, ReferenceLine, Legend } from 'recharts';
 import type { GreeksSnapshot } from '../../lib/greeks';
 import { bucketExpiries, expiryLabel, expiryWeekday, surfaceScope } from '../../lib/optionExpiries';
-import { collectExpirySmiles, IvQualityMode, screenLiveIvInput } from '../../lib/volatilitySurface';
+import { calibrateEssviSurface, calibrateSsviSurface, calibrateSviSlice, evalSviIV } from '../../lib/svi';
+import { collectExpirySmiles, coordFromStrike, formatSurfaceCoord, IvQualityMode, normalizeSviBranch, screenLiveIvInput, smilesToSviInputs, strikeFromCoord, type SurfaceAxisMode, type SurfaceModel } from '../../lib/volatilitySurface';
 import VolatilityTermStructure from './VolatilityTermStructure';
 
 type LevelData={ticker:string;timestamp:string;expiries:string[];contracts:number;call_wall:number|null;put_wall:number|null;gamma_flip:number|null;max_pain:number|null;basis:string;profile:{strike:number;call:number;put:number;net:number;vanna:number;charm:number}[];by_actual_expiry:{expiry:string;contracts:number;max_pain:number|null}[]};
@@ -12,7 +13,7 @@ const panel='min-w-0 rounded-xl border border-zinc-800/60 bg-zinc-900/50 p-4';
 const money=(n:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',notation:'compact',maximumFractionDigits:2}).format(n);
 const price=(n:number|null|undefined)=>n!=null&&Number.isFinite(n)?`$${n.toFixed(2)}`:'—';
 const axis={fill:'#71717a',fontSize:10,fontFamily:'monospace'};
-const tip={background:'#09090b',border:'1px solid #3f3f46',fontSize:11,borderRadius:8};
+const tip={background:'#09090b',border:'1px solid #3f3f46',fontSize:11,borderRadius:8,maxWidth:210,whiteSpace:'normal' as const};
 const colors=['#818cf8','#fb923c','#f472b6','#34d399','#38bdf8','#facc15','#a78bfa','#f87171','#2dd4bf','#e879f9'];
 
 function LevelLabel({viewBox,value,fill,lane=0}:{viewBox?:{x:number;y:number};value:string;fill:string;lane?:number}) {
@@ -23,6 +24,9 @@ function LevelLabel({viewBox,value,fill,lane=0}:{viewBox?:{x:number;y:number};va
 export default function GreeksSurfaces({data}:{data:GreeksSnapshot}) {
   const [bucket,setBucket]=useState('all'),[weekday,setWeekday]=useState('all'),[expiry,setExpiry]=useState('all'),[near,setNear]=useState(true);
   const [ivQuality,setIvQuality]=useState<IvQualityMode>('screened');
+  const [surfaceAxis,setSurfaceAxis]=useState<SurfaceAxisMode>('moneyness');
+  const [surfaceModel,setSurfaceModel]=useState<SurfaceModel>('raw_svi');
+  const [skewMode,setSkewMode]=useState<'svi'|'observed'>('svi');
   const [levels,setLevels]=useState<LevelData|null>(null),[error,setError]=useState(''),[retry,setRetry]=useState(0);
   const dates=useMemo(()=>bucketExpiries(data,bucket),[data,bucket]);
   const choices=dates.filter(e=>weekday==='all'||expiryWeekday(e)===weekday);
@@ -52,15 +56,40 @@ export default function GreeksSurfaces({data}:{data:GreeksSnapshot}) {
   const profile=current?.profile.filter(r=>!near||Math.abs(r.strike/data.spot-1)<=.15).map(r=>({...r,absolute:r.call-r.put}))||[];
   const totals=current?.profile.reduce((a,r)=>({call:a.call+r.call,put:a.put+r.put,net:a.net+r.net}),{call:0,put:0,net:0});
   const smiles=useMemo(()=>collectExpirySmiles(quality.input,'all',10),[quality.input]);
+  const activeSkewBranch=normalizeSviBranch(surfaceModel)??'raw_svi';
+  const sviFits=useMemo(()=>{
+    if(!(data.spot>0)||!smiles.length)return [];
+    const inputs=smilesToSviInputs(smiles,data.spot);
+    const fits=activeSkewBranch==='ssvi'?calibrateSsviSurface(inputs).slices:activeSkewBranch==='essvi'?calibrateEssviSurface(inputs).slices:inputs.map(s=>calibrateSviSlice(s.points,{expiry:s.expiry,dte:s.dte}));
+    return fits.map(fit=>({expiry:fit.expiry,dte:fit.dte,fit}));
+  },[smiles,data.spot,activeSkewBranch]);
   const skew=useMemo(()=>{
+    if(!(data.spot>0)||!smiles.length)return [];
+    if(skewMode==='svi'){
+      const strikesInRange=smiles.flatMap(s=>s.points.map(p=>p.strike)).filter(k=>!near||Math.abs(k/data.spot-1)<=.15);
+      const lowK=strikesInRange.length?Math.min(...strikesInRange):data.spot*.85;
+      const highK=strikesInRange.length?Math.max(...strikesInRange):data.spot*1.15;
+      if(lowK>=highK)return [];
+      const loX=coordFromStrike(lowK,data.spot,surfaceAxis),hiX=coordFromStrike(highK,data.spot,surfaceAxis);
+      return Array.from({length:65},(_,i)=>{
+        const xVal=loX+(hiX-loX)*i/64;
+        const kStrike=strikeFromCoord(xVal,data.spot,surfaceAxis);
+        const logM=Math.log(kStrike/data.spot);
+        const row:Record<string,number|null>={x:xVal};
+        for(const item of sviFits)row[item.expiry]=item.fit.status!=='fallback'?evalSviIV(logM,item.fit.t,item.fit.params):null;
+        return row;
+      });
+    }
     const map=new Map<number,Record<string,number|null>>();
     for(const smile of smiles)for(const p of smile.points){
       if(near&&Math.abs(p.strike/data.spot-1)>.15)continue;
-      const row=map.get(p.strike)||Object.fromEntries([['strike',p.strike],...smiles.map(s=>[s.expiry,null])]);
+      const xVal=coordFromStrike(p.strike,data.spot,surfaceAxis);
+      const row=map.get(p.strike)||Object.fromEntries([['x',xVal],...smiles.map(s=>[s.expiry,null])]);
       row[smile.expiry]=p.iv;map.set(p.strike,row);
     }
-    return Array.from(map.values()).sort((a,b)=>Number(a.strike)-Number(b.strike));
-  },[smiles,data.spot,near]);
+    return Array.from(map.values()).sort((a,b)=>Number(a.x)-Number(b.x));
+  },[smiles,sviFits,data.spot,near,surfaceAxis,skewMode]);
+  const atmSkewX=data.spot>0?coordFromStrike(data.spot,data.spot,surfaceAxis):0;
   const scopeText=`${bucket==='all'?'All DTE':`${bucket} DTE bucket`} · ${weekday==='all'?'All weekdays':weekday} · ${selected.length} expiries`;
   const todayListed=!!data.provenance?.asof_date&&!!data.provenance.listed_expiries?.includes(data.provenance.asof_date);
   const levelsInChart=[{name:'Gamma flip',value:gammaFlip,color:'#22d3ee'}, {name:'Call wall',value:current?.call_wall,color:'#34d399'}, {name:'Put wall',value:current?.put_wall,color:'#fb7185'}, {name:'Max pain',value:current?.max_pain,color:'#fbbf24'}];
@@ -94,12 +123,42 @@ export default function GreeksSurfaces({data}:{data:GreeksSnapshot}) {
         <section className={panel} aria-label="Scoped GEX profile">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><h3 className="text-xs uppercase tracking-wider text-zinc-400">GEX Profile (Call vs Put Wall)</h3><label className="text-[10px] text-zinc-500"><input type="checkbox" checked={near} onChange={e=>setNear(e.target.checked)}/> Strikes ±15%</label></div>
           <p className="mb-2 text-[10px] text-zinc-500">USD / 1% spot move · axis includes gamma flip and selected levels</p>
-          <div className="h-[320px] min-w-0">{current&&profile.length?<ResponsiveContainer width="100%" height="100%"><ComposedChart data={profile} margin={{top:8,right:12,bottom:0,left:0}} stackOffset="sign" barGap={0}><CartesianGrid stroke="#27272a" vertical={false} strokeDasharray="3 3"/><XAxis dataKey="strike" type="number" domain={[min-pad,max+pad]} tick={axis}/><YAxis tickFormatter={money} width={70} tick={axis}/><Tooltip formatter={(v:number)=>money(v)} labelFormatter={v=>`Strike $${v}`} contentStyle={tip}/><Legend wrapperStyle={{fontSize:10}}/><ReferenceLine y={0} stroke="#3f3f46"/><ReferenceLine x={data.spot} stroke="#a1a1aa" strokeDasharray="4 4"/><Bar dataKey="call" name="Call GEX" fill="#10b981" stackId="gex" isAnimationActive={false}/><Bar dataKey="put" name="Put GEX" fill="#ef4444" stackId="gex" isAnimationActive={false}/><Line dataKey="absolute" name="Absolute GEX" stroke="#eab308" type="linear" dot={false} strokeWidth={1.5} isAnimationActive={false}/>{levelsInChart.map((l,i)=>l.value!=null?<ReferenceLine key={l.name} x={l.value} stroke={l.color} strokeWidth={l.name==='Gamma flip'?2:1} strokeDasharray="4 4" isFront label={<LevelLabel value={`${l.name} ${l.value.toFixed(2)}`} fill={l.color} lane={i}/>}/>:null)}</ComposedChart></ResponsiveContainer>:<p className="pt-24 text-center text-xs text-zinc-500">{error?'Levels unavailable.':current?'No strikes in this display range.':'Calculating scoped GEX…'}</p>}</div>
+          <div className="h-[320px] min-w-0 overflow-hidden">{current&&profile.length?<ResponsiveContainer width="100%" height="100%"><ComposedChart data={profile} margin={{top:8,right:12,bottom:0,left:0}} stackOffset="sign" barGap={0}><CartesianGrid stroke="#27272a" vertical={false} strokeDasharray="3 3"/><XAxis dataKey="strike" type="number" domain={[min-pad,max+pad]} tick={axis}/><YAxis tickFormatter={money} width={70} tick={axis}/><Tooltip formatter={(v:number)=>money(v)} labelFormatter={v=>`Strike $${v}`} contentStyle={tip}/><Legend wrapperStyle={{fontSize:10}}/><ReferenceLine y={0} stroke="#3f3f46"/><ReferenceLine x={data.spot} stroke="#a1a1aa" strokeDasharray="4 4"/><Bar dataKey="call" name="Call GEX" fill="#10b981" stackId="gex" isAnimationActive={false}/><Bar dataKey="put" name="Put GEX" fill="#ef4444" stackId="gex" isAnimationActive={false}/><Line dataKey="absolute" name="Absolute GEX" stroke="#eab308" type="linear" dot={false} strokeWidth={1.5} isAnimationActive={false}/>{levelsInChart.map((l,i)=>l.value!=null?<ReferenceLine key={l.name} x={l.value} stroke={l.color} strokeWidth={l.name==='Gamma flip'?2:1} strokeDasharray="4 4" isFront label={<LevelLabel value={`${l.name} ${l.value.toFixed(2)}`} fill={l.color} lane={i}/>}/>:null)}</ComposedChart></ResponsiveContainer>:<p className="pt-24 text-center text-xs text-zinc-500">{error?'Levels unavailable.':current?'No strikes in this display range.':'Calculating scoped GEX…'}</p>}</div>
           <p className="mt-2 text-[10px] text-cyan-300">Gamma Flip: {flipLabel}{gammaFlip!=null?` · ${((gammaFlip/data.spot-1)*100).toFixed(2)}% from spot`:' · no boundary estimate is substituted'}</p>
         </section>
-        <section className={panel}><h3 className="mb-3 text-xs uppercase tracking-wider text-zinc-400">Volatility Skew (IV by Strike & Expiry)</h3><p className="mb-2 text-[10px] text-zinc-500">Calls + puts · OI weighted at each actual expiry · gaps preserved</p><div className="h-[320px] min-w-0"><ResponsiveContainer width="100%" height="100%"><ComposedChart data={skew} margin={{top:8,right:12,left:0,bottom:0}}><CartesianGrid stroke="#27272a" vertical={false} strokeDasharray="3 3"/><XAxis dataKey="strike" type="number" domain={['dataMin','dataMax']} tick={axis}/><YAxis width={45} tick={axis} tickFormatter={v=>`${v}%`} domain={['auto','auto']}/><Tooltip contentStyle={tip} formatter={(v:number)=>`${v.toFixed(2)}%`} labelFormatter={v=>`Strike $${v}`}/><Legend wrapperStyle={{fontSize:9}}/><ReferenceLine x={data.spot} stroke="#71717a" strokeDasharray="3 3"/>{smiles.map((s,i)=><Line key={s.expiry} dataKey={s.expiry} name={`${s.dte}D · ${s.expiry.slice(5)} ${expiryWeekday(s.expiry).slice(0,3)}`} stroke={colors[i%colors.length]} strokeWidth={1.5} dot={{r:1.5}} type="linear" connectNulls={false} isAnimationActive={false}/>)}</ComposedChart></ResponsiveContainer></div></section>
+        <section className={panel}>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs uppercase tracking-wider text-zinc-400">
+              Volatility Skew ({surfaceAxis==='moneyness'?'Moneyness %':surfaceAxis==='log_moneyness'?'ln(K/S)':'Strike'} & Expiry)
+            </h3>
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+              <div className="flex rounded border border-zinc-800 bg-zinc-950 p-0.5" role="group" aria-label="Skew fit mode">
+                {(['svi','observed'] as const).map(m=><button key={m} type="button" onClick={()=>setSkewMode(m)} aria-pressed={skewMode===m} className={`rounded px-1.5 py-0.5 ${skewMode===m?'bg-emerald-950/70 text-emerald-300':'text-zinc-400 hover:text-zinc-200'}`}>{m==='svi'?(activeSkewBranch==='ssvi'?'SSVI':activeSkewBranch==='essvi'?'eSSVI':'Raw SVI'):'Observed'}</button>)}
+              </div>
+              <div className="flex rounded border border-zinc-800 bg-zinc-950 p-0.5" role="group" aria-label="Skew x axis">
+                {([['moneyness','K/S%'],['log_moneyness','ln'],['strike','$']] as const).map(([k,lbl])=><button key={k} type="button" onClick={()=>setSurfaceAxis(k)} aria-pressed={surfaceAxis===k} className={`rounded px-1.5 py-0.5 ${surfaceAxis===k?'bg-zinc-800 text-cyan-300':'text-zinc-400 hover:text-zinc-200'}`}>{lbl}</button>)}
+              </div>
+            </div>
+          </div>
+          <p className="mb-2 text-[10px] text-zinc-500">
+            {skewMode==='svi'?`${activeSkewBranch==='ssvi'?'SSVI':activeSkewBranch==='essvi'?'eSSVI':'Raw SVI'} calibrated curves per expiry · smooth continuous skew`:'Calls + puts · OI weighted at each actual expiry · gaps preserved'}
+          </p>
+          <div className="h-[320px] min-w-0 overflow-hidden">
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart data={skew} margin={{top:8,right:12,left:0,bottom:0}}>
+                <CartesianGrid stroke="#27272a" vertical={false} strokeDasharray="3 3"/>
+                <XAxis dataKey="x" type="number" domain={['dataMin','dataMax']} tick={axis} tickFormatter={v=>formatSurfaceCoord(Number(v),surfaceAxis)}/>
+                <YAxis width={45} tick={axis} tickFormatter={v=>`${v}%`} domain={['auto','auto']}/>
+                <Tooltip contentStyle={tip} formatter={(v:number)=>`${v.toFixed(2)}%`} labelFormatter={v=>{const val=Number(v);const k=strikeFromCoord(val,data.spot,surfaceAxis);return `${formatSurfaceCoord(val,surfaceAxis)} (Strike $${k.toFixed(2)})`;}}/>
+                <Legend wrapperStyle={{fontSize:9}}/>
+                <ReferenceLine x={atmSkewX} stroke="#71717a" strokeDasharray="3 3"/>
+                {smiles.map((s,i)=><Line key={s.expiry} dataKey={s.expiry} name={`${s.dte}D · ${s.expiry.slice(5)} ${expiryWeekday(s.expiry).slice(0,3)}`} stroke={colors[i%colors.length]} strokeWidth={skewMode==='svi'?1.8:1.5} dot={skewMode==='svi'?false:{r:1.5}} type={skewMode==='svi'?'monotone':'linear'} connectNulls={skewMode==='svi'} isAnimationActive={false}/>)}
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+        </section>
       </div>
-      <VolatilityTermStructure data={quality.input} scopeKey={`${scopeKey}:${ivQuality}:${quality.available}`}/>
+      <VolatilityTermStructure data={quality.input} scopeKey={`${scopeKey}:${ivQuality}:${quality.available}`} axisMode={surfaceAxis} onAxisModeChange={setSurfaceAxis} model={surfaceModel} onModelChange={setSurfaceModel}/>
       <details className={panel}><summary className="cursor-pointer text-xs text-zinc-400">Vanna / Charm & max pain per expiry</summary><div className="mt-4 h-56 min-w-0"><ResponsiveContainer width="100%" height="100%"><ComposedChart data={profile}><CartesianGrid stroke="#27272a" strokeDasharray="3 3"/><XAxis dataKey="strike" type="number" domain={['dataMin','dataMax']} tick={axis}/><YAxis tickFormatter={money} width={70} tick={axis}/><Tooltip contentStyle={tip}/><Legend wrapperStyle={{fontSize:10}}/><Line dataKey="vanna" name="Vanna exposure" stroke="#a78bfa" type="linear" dot={false} isAnimationActive={false}/><Line dataKey="charm" name="Charm exposure" stroke="#fbbf24" type="linear" dot={false} isAnimationActive={false}/></ComposedChart></ResponsiveContainer></div><div className="mt-3 overflow-x-auto"><table className="w-full whitespace-nowrap text-left text-xs"><thead className="text-zinc-500"><tr><th className="p-2">Expiration</th><th className="p-2">Contracts</th><th className="p-2">Max pain</th></tr></thead><tbody>{current?.by_actual_expiry.map(r=><tr key={r.expiry} className="border-t border-zinc-800 text-zinc-300"><td className="p-2"><button className="text-cyan-300 underline" aria-label={`Analyze expiry ${r.expiry}`} onClick={()=>setExpiry(r.expiry)}>{expiryLabel(r.expiry)}</button></td><td className="p-2">{r.contracts}</td><td className="p-2">{price(r.max_pain)}</td></tr>)}</tbody></table></div></details>
     </>}
     <details className="text-[10px] leading-5 text-zinc-500"><summary className="cursor-pointer">Scope, source & calculation notes</summary><p>{scopeText}. DTE buttons use the existing grouped buckets, not exact-day horizons. Weekday and date selections narrow that bucket. Only provider-listed eligible contracts are used.</p><p>{current?.basis} Gamma flip is a modeled crossing, not observed dealer positioning. No crossing within the search range stays unavailable. Mixed-expiry max pain is not combined.</p><p>Capture: {data.timestamp} · {data.provenance?.feed||'Legacy'} feed. IV controls inside the 3D panel apply only to the IV visualization.</p></details>

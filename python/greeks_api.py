@@ -156,6 +156,12 @@ def _get_snapshot(ticker: str, force: bool = False) -> dict:
     return stale data segera + trigger background refresh.
     """
     ticker = ticker.strip().upper()
+    if ticker in ('^GSPC', 'GSPC'):
+        ticker = 'SPX'
+    elif ticker in ('^NDX', 'NDQ'):
+        ticker = 'NDX'
+    elif ticker in ('^VIX',):
+        ticker = 'VIX'
     if provider_status()['feed'] != ACTIVE_FEED:
         raise HTTPException(503, detail='Alpaca feed setting changed. Restart the Greeks server to select the matching archive; feeds must not be mixed.')
     if not ticker or len(ticker) > 24 or not all(c.isalnum() or c in "^=.-" for c in ticker):
@@ -243,6 +249,12 @@ def warm_cache(ticker: str = Query(default="SPY")):
     Returns immediately — compute jalan di background thread.
     """
     t = ticker.upper()
+    if t in ('^GSPC', 'GSPC'):
+        t = 'SPX'
+    elif t in ('^NDX', 'NDQ'):
+        t = 'NDX'
+    elif t in ('^VIX',):
+        t = 'VIX'
     already_cached = (
         t in _cache
         and (time.time() - _cache_ts.get(t, 0)) < CACHE_TTL
@@ -955,6 +967,12 @@ def get_greeks_oi_change(ticker: str = Query(default="SPY")):
     Berguna untuk mendeteksi 'Smart Money' entry/exit.
     """
     t = ticker.upper()
+    if t in ('^GSPC', 'GSPC'):
+        t = 'SPX'
+    elif t in ('^NDX', 'NDQ'):
+        t = 'NDX'
+    elif t in ('^VIX',):
+        t = 'VIX'
     try:
         data = greeks_db.get_oi_change(t)
         return {"ticker": t, "oi_changes": data}
@@ -969,6 +987,12 @@ def get_chart_greeks_data(
     """Snapshot, normalized chain and UTC aggregate history for editable Python indicators."""
     from Greeks import CONTRACT_SIZE
     t = ticker.upper()
+    if t in ('^GSPC', 'GSPC'):
+        t = 'SPX'
+    elif t in ('^NDX', 'NDQ'):
+        t = 'NDX'
+    elif t in ('^VIX',):
+        t = 'VIX'
     snapshot = _get_snapshot(t)
     history = greeks_db.get_snapshot_history(t, n=history_limit)
     warnings = []
@@ -1509,6 +1533,12 @@ def get_unusual_flow(
     import math
 
     t = ticker.upper()
+    if t in ('^GSPC', 'GSPC'):
+        t = 'SPX'
+    elif t in ('^NDX', 'NDQ'):
+        t = 'NDX'
+    elif t in ('^VIX',):
+        t = 'VIX'
     snap = _get_snapshot(t)
     spot = snap.get("spot", 0)
     by_expiry = snap.get("by_expiry", {})

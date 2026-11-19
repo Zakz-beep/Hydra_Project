@@ -1,0 +1,40 @@
+# Secrets & local env files (configured in Vercel project env vars)
+.env
+.env.*
+**/.env
+**/.env.*
+
+# VCS & local tooling
+/.git/
+/.ua/
+/.claude/
+/.playwright-mcp/
+
+# Python local venv, bytecode, logs, and SQLite state
+**/.venv/
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.log
+/python/data/
+/python/logs/
+/python/_temp/
+
+# Node dependencies, Next build output, and local Pyodide download
+**/node_modules/
+/vrp-claude/.next/
+/vrp-claude/out/
+/vrp-claude/tsconfig.tsbuildinfo
+/vrp-claude/public/chart-studio/runtime/
+
+# Non-Vercel root workspace directories (anchored at repo root)
+/desktop/
+/docs/
+/indicators/
+/integrations/
+/model/

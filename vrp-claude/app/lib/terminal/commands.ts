@@ -1,4 +1,4 @@
-export type TerminalPage = 'vrp' | 'gp' | 'gex' | 'risk' | 'vol' | 'dcc' | 'cot' | 'disp' | 'hrp' | 'beta' | 'crypto' | 'onchain' | 'propfirm' | 'agent' | 'decision' | 'regime' | 'macro' | 'agent-center' | 'insider';
+export type TerminalPage = 'gp' | 'gex' | 'dcc' | 'beta' | 'insider' | 'hyperliquid';
 export interface CommandDefinition {
   code: string; page: TerminalPage; label: string; description: string;
   group: 'Markets' | 'Options & volatility' | 'Portfolio & risk' | 'Research';
@@ -7,25 +7,12 @@ export interface CommandDefinition {
   ticker: 'global' | 'local';
 }
 export const COMMAND_REGISTRY: CommandDefinition[] = [
+  { code: 'HL', page: 'hyperliquid', label: 'Hyperliquid Tracker & Copy', description: 'Wallet tracking, trade history statistics and copy trade engine', group: 'Portfolio & risk', aliases: ['copy', 'copytrade', 'hyperliquid', 'tracker', 'whale'], ticker: 'local' },
   { code: 'INS', page: 'insider', label: 'Insider Activity', description: 'SEC ownership filings, purchases, sales and source documents', group: 'Research', aliases: ['insider-activity'], ticker: 'global' },
-  { code: 'AGT', page: 'agent-center', label: 'Agent Center', description: 'MCP connections, portable skills, research tasks, agent results and tool diagnostics', group: 'Research', aliases: ['mcp', 'integrations'], ticker: 'local' },
-  { code: 'ECO', page: 'macro', label: 'Macro Research', description: 'USD high-impact economic calendar, release history, news and Bayesian forecasts', group: 'Research', aliases: ['economic', 'calendar'], ticker: 'local' },
-  { code: 'VRP', page: 'vrp', label: 'VRP Engine', description: 'Implied vs realized volatility, HAR forecasts and signals', group: 'Options & volatility', aliases: [], ticker: 'global' },
   { code: 'GP', page: 'gp', label: 'Supercharts', description: 'Chart Studio layouts, Python indicators, drawings and order flow', group: 'Markets', aliases: ['lwc', 'chart', 'terminal', 'supercharts', 'superchart'], ticker: 'global' },
   { code: 'GEX', page: 'gex', label: 'The Greeks', description: 'Gamma, vanna, charm, strike walls and options inventory', group: 'Options & volatility', aliases: ['greeks'], ticker: 'global' },
-  { code: 'VOL', page: 'vol', label: 'Vol Engine', description: 'HAR models and volatility forecasts; run analysis on the page', group: 'Options & volatility', aliases: ['volatility'], ticker: 'global' },
-  { code: 'RISK', page: 'risk', label: 'Risk Pipeline', description: 'Pre-trade gates, simulations and portfolio risk', group: 'Portfolio & risk', aliases: [], ticker: 'global' },
   { code: 'DCC', page: 'dcc', label: 'Correlation', description: 'Dynamic correlation and copula analysis', group: 'Portfolio & risk', aliases: ['correlation'], ticker: 'local' },
-  { code: 'DISP', page: 'disp', label: 'Dispersion', description: 'Index and component volatility comparisons', group: 'Options & volatility', aliases: ['dispersion'], ticker: 'local' },
-  { code: 'HRP', page: 'hrp', label: 'HRP Allocator', description: 'Hierarchical risk parity and portfolio weights', group: 'Portfolio & risk', aliases: [], ticker: 'local' },
   { code: 'BETA', page: 'beta', label: 'Beta Market', description: 'Market sensitivity; choose the universe on the page', group: 'Portfolio & risk', aliases: [], ticker: 'local' },
-  { code: 'COT', page: 'cot', label: 'COT Report', description: 'Institutional positioning and commitment of traders', group: 'Research', aliases: [], ticker: 'local' },
-  { code: 'CRYP', page: 'crypto', label: 'Crypto Suite', description: 'Crypto open interest, volume and liquidation radar', group: 'Markets', aliases: [], ticker: 'local' },
-  { code: 'ONCH', page: 'onchain', label: 'On-Chain Flow', description: 'Ethereum activity, gas and whale tracking', group: 'Markets', aliases: [], ticker: 'local' },
-  { code: 'PROP', page: 'propfirm', label: 'Prop Firm Risk', description: 'Drawdown limits and prop firm evaluation', group: 'Portfolio & risk', aliases: [], ticker: 'local' },
-  { code: 'AI', page: 'agent', label: 'Quant Agent', description: 'Research agents and market analysis', group: 'Research', aliases: [], ticker: 'global' },
-  { code: 'TREE', page: 'decision', label: 'Decision Tree', description: 'Strategy decision models and scenario trees', group: 'Research', aliases: [], ticker: 'local' },
-  { code: 'REG', page: 'regime', label: 'GRU Regime', description: 'Bull, bear and transitional market regimes', group: 'Research', aliases: ['gru'], ticker: 'local' },
 ];
 export interface NavigationState { page: TerminalPage; ticker: string }
 export function findCommand(value: string) {
@@ -39,7 +26,11 @@ export function normalizeTicker(raw: string): string | null {
     if (parts.length !== 2 || !/^[a-z0-9_-]+$/i.test(parts[0]) || !/^[a-z0-9][a-z0-9._-]*$/i.test(parts[1])) return null;
     return `${parts[0].toLowerCase()}:${parts[1].toUpperCase()}`;
   }
-  return raw.toUpperCase();
+  const upper = raw.toUpperCase();
+  if (upper === '^GSPC' || upper === 'GSPC') return 'SPX';
+  if (upper === '^NDX' || upper === 'NDQ') return 'NDX';
+  if (upper === '^VIX') return 'VIX';
+  return upper;
 }
 export function formatCommand(state: NavigationState) {
   const c = findCommand(state.page)!;

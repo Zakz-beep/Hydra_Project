@@ -279,6 +279,29 @@ class AlpacaMigrationTests(unittest.TestCase):
         self.assertEqual(response.status_code,503)
         self.assertIn('Restart',response.json()['detail'])
 
+    def test_index_proxies_scaling_and_provenance(self):
+        provider, _ = provider_fixture()
+        bundle = provider.load('SPX')
+        self.assertEqual(bundle['spot'], 1000.0) # 100 * 10
+        self.assertEqual(bundle['provenance']['symbol'], 'SPX')
+        self.assertEqual(bundle['provenance']['proxy_symbol'], 'SPY')
+        self.assertEqual(bundle['provenance']['proxy_multiplier'], 10.0)
+        self.assertTrue(bundle['provenance']['is_index_proxy'])
+        first_expiry = list(bundle['chains'].keys())[0]
+        calls, puts = bundle['chains'][first_expiry]
+        self.assertEqual(calls.iloc[0]['strike'], 1000.0) # 100 * 10
+        self.assertEqual(calls.iloc[0]['bid'], 20.0) # 2 * 10
+        self.assertEqual(calls.iloc[0]['ask'], 22.0) # 2.2 * 10
+
+        # Test Greeks Engine integration for SPX
+        engine = OptionsInventoryEngine('SPX')
+        engine._provider = provider
+        snap = engine.compute_dict()
+        self.assertEqual(snap['ticker'], 'SPX')
+        self.assertEqual(snap['spot'], 1000.0)
+        self.assertTrue(snap['provenance']['is_index_proxy'])
+        self.assertEqual(snap['provenance']['proxy_symbol'], 'SPY')
+
     def test_legacy_history_is_read_only_and_retains_original_quality(self):
         import hashlib
         root=Path(temp.name)/'legacy'; (root/'data').mkdir(parents=True,exist_ok=True)

@@ -15,8 +15,10 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, model_validator
 from marketdata_provider import MarketDataProvider, HistoryError, NY, provider_status, chain_rows, candle_rows
 from marketdata_model import reconstruct, backtest, levels, MODEL_VERSION
+from runtime_paths import connect_shared_memory, use_in_memory_db, writable_data_dir
 
-DB_PATH=Path(__file__).parent/'data'/'marketdata_history.db'
+DB_PATH = writable_data_dir(Path(__file__).resolve().parent / 'data') / 'marketdata_history.db'
+_DEFAULT_DB_PATH = DB_PATH
 router=APIRouter(prefix='/api/greeks/marketdata',tags=['MarketData history'])
 _guard=threading.Lock()
 _jobs={}
@@ -29,9 +31,12 @@ def calendar_for(year):
 
 @contextmanager
 def database():
-    DB_PATH.parent.mkdir(exist_ok=True)
-    conn=sqlite3.connect(DB_PATH,timeout=30)
-    conn.row_factory=sqlite3.Row
+    if DB_PATH == _DEFAULT_DB_PATH and use_in_memory_db():
+        conn=connect_shared_memory('marketdata_history', row_factory=sqlite3.Row)
+    else:
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        conn=sqlite3.connect(DB_PATH,timeout=30)
+        conn.row_factory=sqlite3.Row
     conn.executescript('''
     CREATE TABLE IF NOT EXISTS chains(ticker TEXT, day TEXT, scope INTEGER, captured TEXT, body TEXT, PRIMARY KEY(ticker,day,scope));
     CREATE TABLE IF NOT EXISTS prices(ticker TEXT, day TEXT, captured TEXT, body TEXT, PRIMARY KEY(ticker,day));

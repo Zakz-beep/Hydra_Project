@@ -8,8 +8,10 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+from runtime_paths import connect_shared_memory, use_in_memory_db, writable_data_dir
 
-DB_PATH = Path(__file__).resolve().parent / 'data' / 'insider' / 'insider.db'
+DB_PATH = writable_data_dir(Path(__file__).resolve().parent / 'data') / 'insider' / 'insider.db'
+_DEFAULT_DB_PATH = DB_PATH
 COLUMNS = ('id', 'row_hash', 'payload', 'accession', 'form_type', 'ticker', 'issuer_cik', 'issuer_name',
            'insider_cik', 'insider_name', 'director', 'officer', 'ten_pct', 'filed_at', 'transacted_at',
            'code', 'direction', 'ownership', 'derivative', 'shares', 'price', 'notional',
@@ -23,11 +25,16 @@ def now() -> str:
 @contextmanager
 def connect(path: Path | None = None):
     location = path or DB_PATH
-    location.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(location, timeout=30)
-    db.row_factory = sqlite3.Row
+    in_memory = path is None and DB_PATH == _DEFAULT_DB_PATH and use_in_memory_db()
+    if in_memory:
+        db = connect_shared_memory('insider', row_factory=sqlite3.Row)
+    else:
+        location.parent.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(location, timeout=30)
+        db.row_factory = sqlite3.Row
     db.execute('PRAGMA busy_timeout=30000')
-    db.execute('PRAGMA journal_mode=WAL')
+    if not in_memory:
+        db.execute('PRAGMA journal_mode=WAL')
     try:
         setup(db)
         yield db

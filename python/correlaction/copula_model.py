@@ -5,7 +5,10 @@ from arch import arch_model
 from scipy.stats import rankdata
 from datetime import datetime, timedelta
 
-from research import fit_dcc, pair_research, simulate_exposure
+try:
+    from .research import fit_dcc, pair_research, simulate_exposure
+except ImportError:
+    from research import fit_dcc, pair_research, simulate_exposure
 
 def run_copula_model_api(tickers: list, mode: str = '4', window: int = 20, threshold: float = .65, defensive: float = .1, cost_bps: float = 5):
     """

@@ -1,17 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
+import { pythonBackendUrl } from "@/app/lib/backendUrl";
 
 export const dynamic = "force-dynamic";
-
-const BACKEND_IP = process.env.NEXT_PUBLIC_BACKEND_IP || "localhost";
-const BACKEND_PROTOCOL = process.env.NEXT_PUBLIC_BACKEND_PROTOCOL || "http";
-const GREEKS_API = `${BACKEND_PROTOCOL}://${BACKEND_IP}:8001`;
 
 async function handleProxy(req: NextRequest, { params }: { params: { path?: string[] } }) {
   const pathname = req.nextUrl.pathname;
   const search = req.nextUrl.search;
   
   // Construct the exact target URL
-  const targetUrl = `${GREEKS_API}${pathname}${search}`;
+  const targetUrl = `${pythonBackendUrl(8001)}${pathname}${search}`;
 
   const method = req.method;
   const headers = new Headers(req.headers);

@@ -4,7 +4,7 @@ import { Copy, LockKeyhole, UnlockKeyhole, Trash2, X } from 'lucide-react';
 import type { IChartApi, ISeriesApi, Logical, SeriesType } from 'lightweight-charts';
 import { Bar, Drawing, Point, Tool } from '../../../lib/chart-studio/types';
 
-interface Props { chart: IChartApi; series: ISeriesApi<SeriesType>; bars: Bar[]; drawings: Drawing[]; overlays: Drawing[]; tool: Tool; color: string; magnet: boolean; intervalSeconds: number; stayInDrawing: boolean; onChange: (d: Drawing[]) => void; onTool: (t: Tool) => void; revision: number }
+interface Props { chart: IChartApi; series: ISeriesApi<SeriesType>; bars: Bar[]; drawings: Drawing[]; overlays: Drawing[]; tool: Tool; color: string; magnet: boolean; intervalSeconds: number; stayInDrawing: boolean; onChange: (d: Drawing[]) => void; onTool: (t: Tool) => void; revision: number; fills?: { upperPoints: Point[]; lowerPoints: Point[]; color: string; opacity?: number }[]; }
 type XY = { x: number; y: number };
 type Gesture = { start: XY; drawing: Drawing; handle: number | null; edit: boolean; second?: boolean };
 export default function DrawingLayer(p: Props) {
@@ -135,7 +135,7 @@ export default function DrawingLayer(p: Props) {
     const left=Math.min(a.x,b.x), top=Math.min(a.y,b.y), w=Math.abs(a.x-b.x), h=Math.abs(a.y-b.y);
     let shape: React.ReactNode; let hit: React.ReactNode;
     let handles= d.points.length > 1 ? [a,b] : [a];
-    if (d.type==='rectangle') { shape=<rect x={left} y={top} width={Math.max(w,1)} height={Math.max(h,1)} fill={d.color} fillOpacity={d.fillOpacity ?? .12}/>; hit=<rect x={left} y={top} width={Math.max(w,1)} height={Math.max(h,1)} fill="transparent"/>; handles=[a,b,{x:a.x,y:b.y},{x:b.x,y:a.y}]; }
+    if (d.type==='rectangle') { shape=<><rect x={left} y={top} width={Math.max(w,1)} height={Math.max(h,1)} fill={d.color} fillOpacity={d.fillOpacity ?? .12}/>{d.text && <text x={left+6} y={top+14} fill={d.color} stroke="none" fontSize="10" fontWeight="bold" opacity={0.9}>{d.text}</text>}</>; hit=<rect x={left} y={top} width={Math.max(w,1)} height={Math.max(h,1)} fill="transparent"/>; handles=[a,b,{x:a.x,y:b.y},{x:b.x,y:a.y}]; }
     else if (d.type==='horizontal') { shape=<line x1={0} y1={a.y} x2={width} y2={a.y}/>; hit=shape; handles=[a]; }
     else if (d.type==='vertical') { shape=<line x1={a.x} y1={0} x2={a.x} y2={height}/>; hit=shape; handles=[a]; }
     else if (d.type==='text') { shape=<text x={a.x} y={a.y} fill={d.color} stroke="none" fontSize="13">{d.text}</text>; hit=<rect x={a.x} y={a.y-16} width={Math.max(40,(d.text?.length||0)*8)} height={24} fill="transparent"/>; handles=[a]; }
@@ -160,6 +160,14 @@ export default function DrawingLayer(p: Props) {
   };
   const patch = (values: Partial<Drawing>) => { if(active)p.onChange(p.drawings.map(d=>d.id===active.id?{...d,...values}:d)); };
   return <><svg ref={svg} className="cs-drawing-layer" fontFamily="Arial, sans-serif" data-tool={p.tool} style={{width,height,pointerEvents:p.tool==='cursor'?'none':'auto',touchAction:'none'}} onPointerDown={e=>down(e)} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel}>
+    {p.fills?.map((fill, idx) => {
+      if (!fill.upperPoints?.length || !fill.lowerPoints?.length || !times.length) return null;
+      const ptsUp = fill.upperPoints.map(xy).filter(q => Number.isFinite(q.x) && Number.isFinite(q.y) && q.x >= -100 && q.x <= width + 100);
+      const ptsDn = fill.lowerPoints.map(xy).filter(q => Number.isFinite(q.x) && Number.isFinite(q.y) && q.x >= -100 && q.x <= width + 100).reverse();
+      if (!ptsUp.length || !ptsDn.length) return null;
+      const poly = [...ptsUp, ...ptsDn].map(q => `${q.x.toFixed(1)},${q.y.toFixed(1)}`).join(' ');
+      return <polygon key={`fill-${idx}`} points={poly} fill={fill.color} fillOpacity={fill.opacity ?? 0.12} stroke="none" style={{ pointerEvents: 'none' }} />;
+    })}
     {p.overlays.map(d=>render(d,true))}{p.drawings.filter(d=>d.id!==draft?.id).map(d=>render(d))}{draft&&render(draft,false,true)}
   </svg>
   {active&&!draft&&<div className="cs-drawing-properties" role="toolbar" aria-label="Selected drawing"><strong>{active.name||active.type}</strong><input aria-label="Selected drawing color" type="color" value={active.color} disabled={active.locked} onChange={e=>patch({color:e.target.value})}/><select aria-label="Drawing line width" disabled={active.locked} value={active.lineWidth||2} onChange={e=>patch({lineWidth:Number(e.target.value)})}>{[1,2,3,4].map(v=><option key={v} value={v}>{v} px</option>)}</select><select aria-label="Drawing line style" disabled={active.locked} value={active.lineStyle||'solid'} onChange={e=>patch({lineStyle:e.target.value as Drawing['lineStyle']})}><option value="solid">Solid</option><option value="dashed">Dashed</option><option value="dotted">Dotted</option></select><button aria-label="Duplicate selected drawing" onClick={()=>{const copy={...active,id:crypto.randomUUID(),locked:false,points:active.points.map(q=>{const pos=xy(q);return pointAt({x:pos.x+20,y:pos.y+20},false)||q})};p.onChange([...p.drawings,copy]);select(copy.id)}}><Copy size={15}/></button><button aria-label={active.locked?'Unlock selected drawing':'Lock selected drawing'} onClick={()=>patch({locked:!active.locked})}>{active.locked?<LockKeyhole size={15}/>:<UnlockKeyhole size={15}/>}</button>{active.type==='text'&&<button disabled={active.locked} onClick={()=>setNote(active)}>Edit text</button>}<button aria-label="Delete selected drawing" disabled={active.locked} onClick={()=>{p.onChange(p.drawings.filter(d=>d.id!==active.id));select('')}}><Trash2 size={15}/></button><button aria-label="Deselect drawing" onClick={()=>select('')}><X size={15}/></button></div>}
