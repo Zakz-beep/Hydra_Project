@@ -18,6 +18,7 @@ from greeks_api import app as greeks_app
 from correlaction.api import app as dcc_app
 from beta_api import app as beta_app
 from insider_api import app as insider_app
+from sure_api import app as sure_app
 
 _SKIP_PATHS = {"/", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 
@@ -48,12 +49,12 @@ def health():
     return {
         "status": "ok",
         "service": "hydra-backend",
-        "modules": ["greeks", "correlation", "beta", "insider"],
+        "modules": ["greeks", "correlation", "beta", "insider", "sure"],
         "vercel": bool(os.environ.get("VERCEL")),
     }
 
 
-for _sub_app in (greeks_app, dcc_app, beta_app, insider_app):
+for _sub_app in (greeks_app, dcc_app, beta_app, insider_app, sure_app):
     for _route in _sub_app.router.routes:
         if getattr(_route, "path", None) in _SKIP_PATHS:
             continue

@@ -40,7 +40,7 @@ test('ticker format preserves provider-qualified canonical names and Yahoo punct
 });
 
 test('registry identifiers are unique and every function has a page renderer',()=>{
- assert.equal(COMMAND_REGISTRY.length,6);
+ assert.equal(COMMAND_REGISTRY.length,7);
  const identifiers=new Map(); const source=fs.readFileSync(require('path').resolve(__dirname,'../app/page.tsx'),'utf8');
  for(const c of COMMAND_REGISTRY){for(const id of [c.code,c.page,...c.aliases]){const k=id.toLowerCase();assert.ok(!identifiers.has(k)||identifiers.get(k)===c.page,k);identifiers.set(k,c.page)}assert.ok(source.includes(`nav.activePage === "${c.page}"`),c.code)}
 });
@@ -58,4 +58,6 @@ test('directory finds labels/topics and local functions reject ignored tickers',
  assert.equal(formatCommand({page:'dcc',ticker:'SPY'}),'DCC');
  assert.ok(parseCommand('NVDA DCC',current).error);
  assert.equal(findCommand('greeks').code,'GEX');
+ for(const raw of ['SPX SURE','SURE SPX','SPX regime'])assert.deepEqual(parseCommand(raw,current).state,{page:'sure',ticker:'SPX'});
+ assert.deepEqual(parseCommand('SURE',current).state,{page:'sure',ticker:'SPY'});
 });

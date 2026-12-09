@@ -37,6 +37,9 @@ const InsiderDashboard = dynamic(() => import("./components/insider/InsiderDashb
 const HyperliquidWorkspace = dynamic(() => import("./components/hyperliquid/HyperliquidWorkspace"), {
   loading: () => loadingBox("Opening Hyperliquid Workspace…"),
 });
+const SureDashboard = dynamic(() => import("./components/sure/SureDashboard"), {
+  loading: () => loadingBox("Opening SPX SURE Regime Engine…"),
+});
 
 export default function Dashboard() {
   const nav = useTerminalNavigation("gex", "SPY");
@@ -128,6 +131,15 @@ export default function Dashboard() {
               <div className="space-y-4">
                 <HyperliquidWorkspace
                   key={`hl-${nav.executionTimestamp}`}
+                />
+              </div>
+            )}
+
+            {nav.activePage === "sure" && (
+              <div className="space-y-4">
+                <SureDashboard
+                  key={`sure-${nav.executionTimestamp}`}
+                  ticker={nav.activeTicker}
                 />
               </div>
             )}

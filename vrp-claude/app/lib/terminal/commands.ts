@@ -1,4 +1,4 @@
-export type TerminalPage = 'gp' | 'gex' | 'dcc' | 'beta' | 'insider' | 'hyperliquid';
+export type TerminalPage = 'gp' | 'gex' | 'dcc' | 'beta' | 'insider' | 'hyperliquid' | 'sure';
 export interface CommandDefinition {
   code: string; page: TerminalPage; label: string; description: string;
   group: 'Markets' | 'Options & volatility' | 'Portfolio & risk' | 'Research';
@@ -11,6 +11,7 @@ export const COMMAND_REGISTRY: CommandDefinition[] = [
   { code: 'INS', page: 'insider', label: 'Insider Activity', description: 'SEC ownership filings, purchases, sales and source documents', group: 'Research', aliases: ['insider-activity'], ticker: 'global' },
   { code: 'GP', page: 'gp', label: 'Supercharts', description: 'Chart Studio layouts, Python indicators, drawings and order flow', group: 'Markets', aliases: ['lwc', 'chart', 'terminal', 'supercharts', 'superchart'], ticker: 'global' },
   { code: 'GEX', page: 'gex', label: 'The Greeks', description: 'Gamma, vanna, charm, strike walls and options inventory', group: 'Options & volatility', aliases: ['greeks'], ticker: 'global' },
+  { code: 'SURE', page: 'sure', label: 'SPX Regime (SURE)', description: 'SPX Unified Regime Engine — R0..R4 causal labels, HAR-RV+VIX / BOCPD gauge & Core-Satellite allocation', group: 'Options & volatility', aliases: ['regime', 'spx-regime', 'spx-sure'], ticker: 'global' },
   { code: 'DCC', page: 'dcc', label: 'Correlation', description: 'Dynamic correlation and copula analysis', group: 'Portfolio & risk', aliases: ['correlation'], ticker: 'local' },
   { code: 'BETA', page: 'beta', label: 'Beta Market', description: 'Market sensitivity; choose the universe on the page', group: 'Portfolio & risk', aliases: [], ticker: 'local' },
 ];

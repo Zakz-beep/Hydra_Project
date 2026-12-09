@@ -12,6 +12,13 @@ const nextConfig = {
   experimental: {
     cpus: 1,
     workerThreads: false,
+    outputFileTracingExcludes: {
+      '/api/sure': [
+        '../python/**',
+        '**/python/**',
+        '**/.venv/**',
+      ],
+    },
   },
   webpack: (config) => {
     config.resolve.fallback = {
