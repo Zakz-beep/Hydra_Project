@@ -1,4 +1,5 @@
 import { GreeksSnapshot, fmtGex, fmtGammaExposure } from "../../lib/greeks";
+import { buildRiskReversalReport } from "../../lib/riskReversalSkew";
 import GreeksExposureMap from "./GreeksExposureMap";
 
 function MetricCard({ label, value, sub, highlight, tooltip }: { label: string; value: string; sub: string; highlight: string; tooltip?: string }) {
@@ -15,6 +16,11 @@ export default function GreeksOverview({ data }: { data: GreeksSnapshot; ticker:
   const puts = buckets.reduce((sum, b) => sum + b.total_oi_puts, 0);
   const dgci = data.signals?.dgci;
   const distance = data.gamma_flip && data.spot > 0 ? (data.gamma_flip / data.spot - 1) * 100 : null;
+  const skew = buildRiskReversalReport(data);
+  const skewDisplay =
+    skew.benchmark?.rr25 !== null && skew.benchmark?.rr25 !== undefined
+      ? `${skew.benchmark.rr25 >= 0 ? "+" : ""}${skew.benchmark.rr25.toFixed(2)} pts (${skew.benchmark.dte}D)`
+      : "N/A";
   const signalCards = [
     { title: "Gamma regime", value: data.signals.gex_regime, detail: data.signals.gex_desc },
     { title: "Vanna", value: data.signals.vanna_signal, detail: data.signals.vanna_desc },
@@ -44,7 +50,7 @@ export default function GreeksOverview({ data }: { data: GreeksSnapshot; ticker:
       <section className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
         <h3 className="text-sm font-semibold">Chain coverage</h3>
         <dl className="mt-4 space-y-3 text-xs font-mono">
-          {[["Contracts", buckets.reduce((s, b) => s + b.n_strikes, 0).toLocaleString()], ["Expiry buckets", buckets.length], ["Call OI", calls.toLocaleString()], ["Put OI", puts.toLocaleString()], ["Put / call OI", calls > 0 ? (puts / calls).toFixed(2) : "N/A"]].map(([label, value]) => <div key={label} className="flex justify-between gap-3"><dt className="text-zinc-400">{label}</dt><dd className="text-zinc-100">{value}</dd></div>)}
+          {[["Contracts", buckets.reduce((s, b) => s + b.n_strikes, 0).toLocaleString()], ["Expiry buckets", buckets.length], ["Call OI", calls.toLocaleString()], ["Put OI", puts.toLocaleString()], ["Put / call OI", calls > 0 ? (puts / calls).toFixed(2) : "N/A"], ["25Δ RR Skew", skewDisplay]].map(([label, value]) => <div key={label} className="flex justify-between gap-3"><dt className="text-zinc-400">{label}</dt><dd className="text-zinc-100">{value}</dd></div>)}
         </dl>
         <p className="mt-4 border-t border-zinc-800 pt-3 text-xs leading-relaxed text-zinc-400">OI reflects provider reporting cycles. Refreshing a snapshot does not imply new open interest.</p>
         {typeof dgci === "number" && Number.isFinite(dgci) && <div className="mt-4 border-t border-zinc-800 pt-3">

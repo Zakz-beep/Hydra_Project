@@ -670,3 +670,141 @@ export async function getCopyExecutionLogs(limit = 100) {
   }
 }
 
+// ── Risk Reversal Skew History ─────────────────────────────────────
+
+export interface SkewSnapshotInsert {
+  ticker: string;
+  spot: number;
+  benchmarkExpiry: string;
+  benchmarkDte: number;
+  atmIv?: number | null;
+  rr25?: number | null;
+  rr10?: number | null;
+  bf25?: number | null;
+  bf10?: number | null;
+  normSkew25?: number | null;
+  skewSlope?: number | null;
+  skewRegime?: string;
+  dataSource?: string;
+}
+
+export interface SkewHistoryRecord {
+  id: number;
+  ticker: string;
+  spot: number;
+  benchmarkExpiry: string;
+  benchmarkDte: number;
+  atmIv: number | null;
+  rr25: number | null;
+  rr10: number | null;
+  bf25: number | null;
+  bf10: number | null;
+  normSkew25: number | null;
+  skewSlope: number | null;
+  skewRegime: string;
+  dataSource: string;
+  createdAt: string;
+}
+
+function mapSkewRow(row: any): SkewHistoryRecord {
+  const numOrNull = (v: unknown) =>
+    v === null || v === undefined ? null : Number.isFinite(Number(v)) ? Number(v) : null;
+  return {
+    id: Number(row.id),
+    ticker: String(row.ticker),
+    spot: Number(row.spot),
+    benchmarkExpiry: String(row.benchmark_expiry),
+    benchmarkDte: Number(row.benchmark_dte),
+    atmIv: numOrNull(row.atm_iv),
+    rr25: numOrNull(row.rr25),
+    rr10: numOrNull(row.rr10),
+    bf25: numOrNull(row.bf25),
+    bf10: numOrNull(row.bf10),
+    normSkew25: numOrNull(row.norm_skew25),
+    skewSlope: numOrNull(row.skew_slope),
+    skewRegime: String(row.skew_regime || "UNAVAILABLE"),
+    dataSource: String(row.data_source || "live"),
+    createdAt:
+      row.created_at instanceof Date
+        ? row.created_at.toISOString()
+        : String(row.created_at || new Date().toISOString()),
+  };
+}
+
+export async function ensureSkewHistoryTable() {
+  const sql = getNeonSql();
+  await sql`
+    CREATE TABLE IF NOT EXISTS options_skew_history (
+      id SERIAL PRIMARY KEY,
+      ticker VARCHAR(24) NOT NULL,
+      spot NUMERIC(16, 4) NOT NULL,
+      benchmark_expiry VARCHAR(16) NOT NULL,
+      benchmark_dte INTEGER NOT NULL,
+      atm_iv NUMERIC(10, 4),
+      rr25 NUMERIC(10, 4),
+      rr10 NUMERIC(10, 4),
+      bf25 NUMERIC(10, 4),
+      bf10 NUMERIC(10, 4),
+      norm_skew25 NUMERIC(10, 4),
+      skew_slope NUMERIC(10, 4),
+      skew_regime VARCHAR(32) NOT NULL DEFAULT 'UNAVAILABLE',
+      data_source VARCHAR(32) NOT NULL DEFAULT 'live',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `;
+  await sql`
+    CREATE INDEX IF NOT EXISTS idx_options_skew_history_ticker_created
+      ON options_skew_history (ticker, created_at DESC);
+  `;
+}
+
+export async function insertSkewSnapshot(data: SkewSnapshotInsert): Promise<SkewHistoryRecord> {
+  const sql = getNeonSql();
+  await ensureSkewHistoryTable();
+  const ticker = data.ticker.toUpperCase().trim();
+  const spot = Number(data.spot) || 0;
+  const benchmarkExpiry = String(data.benchmarkExpiry || "").slice(0, 16);
+  const benchmarkDte = Math.max(0, Math.round(Number(data.benchmarkDte) || 0));
+  const optNum = (v: number | null | undefined) =>
+    v !== undefined && v !== null && Number.isFinite(Number(v)) ? Number(v) : null;
+
+  const [row] = await sql`
+    INSERT INTO options_skew_history (
+      ticker, spot, benchmark_expiry, benchmark_dte,
+      atm_iv, rr25, rr10, bf25, bf10, norm_skew25, skew_slope,
+      skew_regime, data_source
+    ) VALUES (
+      ${ticker}, ${spot}, ${benchmarkExpiry}, ${benchmarkDte},
+      ${optNum(data.atmIv)}, ${optNum(data.rr25)}, ${optNum(data.rr10)},
+      ${optNum(data.bf25)}, ${optNum(data.bf10)}, ${optNum(data.normSkew25)},
+      ${optNum(data.skewSlope)},
+      ${String(data.skewRegime || "UNAVAILABLE").slice(0, 32)},
+      ${String(data.dataSource || "live").slice(0, 32)}
+    )
+    RETURNING *;
+  `;
+  return mapSkewRow(row);
+}
+
+export async function getSkewHistory(ticker: string, limit = 90): Promise<SkewHistoryRecord[]> {
+  const sql = getNeonSql();
+  const upper = ticker.toUpperCase().trim();
+  const lim = Math.max(1, Math.min(365, Math.round(limit)));
+  try {
+    const rows = await sql`
+      SELECT * FROM options_skew_history
+      WHERE ticker = ${upper}
+      ORDER BY created_at DESC
+      LIMIT ${lim};
+    `;
+    return rows.map(mapSkewRow).reverse();
+  } catch (err: any) {
+    if (err.message?.includes("does not exist")) {
+      await ensureSkewHistoryTable();
+      return [];
+    }
+    throw err;
+  }
+}
+
+
