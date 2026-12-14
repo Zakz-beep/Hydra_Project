@@ -19,6 +19,7 @@ import {
 const loading = () => <div role="status" className="rounded-xl border border-zinc-800 p-8 text-sm text-zinc-400">Memuat panel…</div>;
 const Surfaces = dynamic(() => import("./GreeksSurfaces"), { ssr: false, loading });
 const Vanna = dynamic(() => import("./VannaLab"), { ssr: false, loading });
+const DollarGamma = dynamic(() => import("./DollarGammaPanel"), { ssr: false, loading });
 const HedgeFlow = dynamic(() => import("./HedgeFlowMap"), { ssr: false, loading });
 const Chain = dynamic(() => import("./GreeksChainExplorer"), { loading });
 const ContractDesk = dynamic(() => import("./ContractWorkspace"), { ssr: false, loading });
@@ -38,7 +39,7 @@ const EtfConstituents = dynamic(() => import("./EtfConstituentPanel"), { loading
 const RvVix = dynamic(() => import("./RvVixPanel"), { ssr: false, loading });
 const NeonHistory = dynamic(() => import("./NeonDbOptionsHistory"), { ssr: false, loading });
 
-const tabs = ["Overview", "Strikes", "Contracts", "Surfaces", "Hedge flow", "Vanna lab", "Open interest", "Volume (Vol/OI)", "Scenarios", "Unusual flow", "ETF constituents", "RV vs VIX", "Neon DB History", "History", "Backtest", "Signals", "AI research"] as const;
+const tabs = ["Overview", "Dollar Gamma", "Strikes", "Contracts", "Surfaces", "Hedge flow", "Vanna lab", "Open interest", "Volume (Vol/OI)", "Scenarios", "Unusual flow", "ETF constituents", "RV vs VIX", "Neon DB History", "History", "Backtest", "Signals", "AI research"] as const;
 type Tab = typeof tabs[number];
 const presets = ["SPY", "SPX", "QQQ", "NDX", "VIX", "IWM", "NVDA", "TSLA"];
 const descriptions: Record<Tab, string> = {
@@ -46,6 +47,7 @@ const descriptions: Record<Tab, string> = {
   "RV vs VIX": "S&P 500 realized and implied volatility with explicit 30-calendar-day horizons.",
   "Neon DB History": "Query, inspect, and compare historical options inventory, GEX, and chain snapshots stored in Neon PostgreSQL.",
   Overview: "Model exposure from the eligible options sample; not observed dealer positions.",
+  "Dollar Gamma": "Convert option gamma into USD exposure per 1% or $1 spot move, hedge flow requirements, and convexity P&L efficiency.",
   Strikes: "Explore individual contracts and export your filtered chain.",
   Contracts: "Inspect one contract: historical candles, quotes, Greeks and selected-contract streaming.",
   Surfaces: "Explore how volatility and exposure vary across strikes and expiries.",
@@ -160,6 +162,7 @@ export default function GreeksWorkspace({ ticker, onTickerChange }: { ticker: st
       {!researchView && !independentView && !data && !busy && <p className="rounded-xl border border-zinc-800 p-8 text-center text-zinc-400">Snapshot belum tersedia. Pilih ticker atau coba lagi.</p>}
       {data && <>
         {tab === "Overview" && <GreeksOverview data={data} ticker={ticker} />}
+        {tab === "Dollar Gamma" && <DollarGamma data={data} onOpenContract={symbol => { setSelectedContract(symbol); setTab("Contracts"); }} />}
         {tab === "Strikes" && <Chain data={data} onOpenContract={symbol => { setSelectedContract(symbol); setTab('Contracts'); }} />}
         {tab === "Contracts" && <ContractDesk key={`${ticker}-${selectedContract || ''}`} data={data} initialSymbol={selectedContract} />}
         {tab === "Surfaces" && <Surfaces data={data} />}

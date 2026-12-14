@@ -35,6 +35,8 @@ test('exposure aggregates unique contracts, preserves put sign and converts GEX 
   assert.deepEqual(rows, [{ strike: 100, call: 2e7, put: -1e7, net: 1e7, callOI: 10, putOI: 30 }]);
   assert.equal(exposureByStrike(data, 'all', 'vanna')[0].net, 2);
   assert.equal(exposureByStrike(data, 'all', 'charm')[0].net, -2);
+  // Dollar Gamma ($1 move): call 10*100*0.01*100 = +1000, put -30*100*0.01*100 = -3000 => net -2000
+  assert.equal(exposureByStrike(data, 'all', 'dollar_gamma')[0].net, -2000);
   assert.equal(exposureByStrike(data, '7', 'gex')[0].net, 2e7);
 });
 test('empty or zero OI does not invent a key level', () => {

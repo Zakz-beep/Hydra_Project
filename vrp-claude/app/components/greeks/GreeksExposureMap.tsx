@@ -26,14 +26,14 @@ export default function GreeksExposureMap({ data }: { data: GreeksSnapshot }) {
     ...(selected ? [{ label: "Bucket max pain", value: selected.max_pain, color: "text-cyan-300" }] : []),
   ];
   const net = rows.reduce((sum, row) => sum + row.net, 0);
-  const unit = metric === "gex" ? "USD / 1% spot move" : "Model exposure (USD)";
+  const unit = metric === "gex" ? "USD / 1% spot move" : metric === "dollar_gamma" ? "USD / $1 spot move" : "Model exposure (USD)";
 
   return <section aria-label="Exposure map" className="grid min-w-0 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40 lg:grid-cols-[minmax(0,1fr)_240px]">
     <div className="min-w-0 p-4 sm:p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div><h3 className="flex items-center gap-2 text-sm font-semibold"><SlidersHorizontal size={15} className="text-cyan-400" />Exposure by strike</h3><p className="mt-1 text-xs text-zinc-400">See where the options inventory is concentrated.</p></div>
         <div className="flex gap-1 rounded-lg border border-zinc-800 bg-zinc-950 p-1" aria-label="Exposure metric">
-          {(["gex", "vanna", "charm"] as const).map(name => <button key={name} aria-pressed={metric === name} onClick={() => setMetric(name)} className={`rounded px-3 py-1.5 text-xs font-mono focus-visible:outline focus-visible:outline-cyan-400 ${metric === name ? "bg-zinc-800 text-cyan-300" : "text-zinc-400 hover:text-zinc-100"}`}>{name === "gex" ? "GEX" : name[0].toUpperCase() + name.slice(1)}</button>)}
+          {(["gex", "dollar_gamma", "vanna", "charm"] as const).map(name => <button key={name} aria-pressed={metric === name} onClick={() => setMetric(name)} className={`rounded px-3 py-1.5 text-xs font-mono focus-visible:outline focus-visible:outline-cyan-400 ${metric === name ? "bg-zinc-800 text-cyan-300" : "text-zinc-400 hover:text-zinc-100"}`}>{name === "gex" ? "GEX" : name === "dollar_gamma" ? "Dollar Γ" : name[0].toUpperCase() + name.slice(1)}</button>)}
         </div>
       </div>
       <div className="mt-4 flex flex-wrap items-center gap-3 font-mono">

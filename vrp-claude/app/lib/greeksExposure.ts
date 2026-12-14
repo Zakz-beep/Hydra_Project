@@ -1,7 +1,7 @@
 import type { GreeksSnapshot } from "./greeks";
 import { filterContracts } from "./greeksExplorer";
 
-export type ExposureMetric = "gex" | "vanna" | "charm";
+export type ExposureMetric = "gex" | "dollar_gamma" | "vanna" | "charm";
 export type StrikeExposure = { strike: number; call: number; put: number; net: number; callOI: number; putOI: number };
 
 export function exposureByStrike(data: GreeksSnapshot, bucket: string, metric: ExposureMetric): StrikeExposure[] {
@@ -9,7 +9,14 @@ export function exposureByStrike(data: GreeksSnapshot, bucket: string, metric: E
   const grouped = new Map<number, StrikeExposure>();
   for (const contract of contracts) {
     if (!Number.isFinite(contract.strike) || !["call", "put"].includes(contract.option_type)) continue;
-    const value = metric === "gex" ? contract.gex_spotgamma * 1e7 : metric === "vanna" ? contract.vanna_exp : contract.charm_exp;
+    const value =
+      metric === "gex"
+        ? contract.gex_spotgamma * 1e7
+        : metric === "dollar_gamma"
+          ? (contract.option_type === "call" ? 1 : -1) * contract.gamma * contract.oi * 100 * data.spot
+          : metric === "vanna"
+            ? contract.vanna_exp
+            : contract.charm_exp;
     if (!Number.isFinite(value)) continue;
     const row = grouped.get(contract.strike) ?? { strike: contract.strike, call: 0, put: 0, net: 0, callOI: 0, putOI: 0 };
     if (contract.option_type === "call") { row.call += value; row.callOI += contract.oi; }

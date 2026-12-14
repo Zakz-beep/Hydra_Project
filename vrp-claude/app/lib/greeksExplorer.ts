@@ -24,12 +24,12 @@ export function filterContracts(data: GreeksSnapshot, filters: ChainFilters): Co
 }
 
 export function contractsCSV(data: GreeksSnapshot, rows: ContractRow[]): string {
-  const columns = ["ticker", "snapshot", "source", "expiry", "dte", "type", "strike", "oi", "volume", "iv_percent", "delta", "gamma", "gex_usd_per_1pct", "vanna_exposure", "charm_exposure", "provider", "feed", "oi_date", "quote_timestamp"];
+  const columns = ["ticker", "snapshot", "source", "expiry", "dte", "type", "strike", "oi", "volume", "iv_percent", "delta", "gamma", "gex_usd_per_1pct", "vanna_exposure", "charm_exposure", "provider", "feed", "oi_date", "quote_timestamp", "dollar_gamma_usd_per_1dollar"];
   const cell = (value: string | number | null) => {
     const text = String(value ?? '');
     // Prevent spreadsheet formulas in provider-controlled string fields.
     const safe = typeof value === "string" && /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
     return `"${safe.replaceAll('"', '""')}"`;
   };
-  return [columns.join(","), ...rows.map(s => [data.ticker, data.timestamp, data.data_source, s.expiry, s.dte, s.option_type, s.strike, s.oi, s.volume, s.iv * 100, s.delta, s.gamma, s.gex_spotgamma * 1e7, s.vanna_exp, s.charm_exp, data.provenance?.provider ?? 'legacy', data.provenance?.feed ?? '', s.oi_date ?? '', s.quote_timestamp ?? ''].map(cell).join(","))].join("\r\n");
+  return [columns.join(","), ...rows.map(s => [data.ticker, data.timestamp, data.data_source, s.expiry, s.dte, s.option_type, s.strike, s.oi, s.volume, s.iv * 100, s.delta, s.gamma, s.gex_spotgamma * 1e7, s.vanna_exp, s.charm_exp, data.provenance?.provider ?? 'legacy', data.provenance?.feed ?? '', s.oi_date ?? '', s.quote_timestamp ?? '', (s.option_type === "call" ? 1 : -1) * s.gamma * s.oi * 100 * data.spot].map(cell).join(","))].join("\r\n");
 }
