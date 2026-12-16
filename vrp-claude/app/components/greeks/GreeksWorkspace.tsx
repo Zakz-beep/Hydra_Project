@@ -48,7 +48,7 @@ const descriptions: Record<Tab, string> = {
   "RV vs VIX": "S&P 500 realized and implied volatility with explicit 30-calendar-day horizons.",
   "Neon DB History": "Query, inspect, and compare historical options inventory, GEX, and chain snapshots stored in Neon PostgreSQL.",
   Overview: "Model exposure from the eligible options sample; not observed dealer positions.",
-  "Dollar Gamma": "Convert option gamma into USD exposure per 1% or $1 spot move, hedge flow requirements, and convexity P&L efficiency.",
+  "Dollar Gamma": "Convert option gamma & vanna into USD exposure per spot/IV move, Gamma & Vanna Flip crossings, hedge flow ladders, and convexity P&L efficiency.",
   "Risk Reversal Skew": "Track 25Δ & 10Δ Risk Reversal skew, Butterfly wing curvature, vol-normalized skew, delta-space smiles, and Neon DB skew percentiles.",
   Strikes: "Explore individual contracts and export your filtered chain.",
   Contracts: "Inspect one contract: historical candles, quotes, Greeks and selected-contract streaming.",

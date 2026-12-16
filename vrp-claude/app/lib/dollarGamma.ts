@@ -9,6 +9,8 @@ export type DollarGammaSortKey =
   | "absDollarGamma"
   | "perContractDollarGamma"
   | "gammaPerDollarPremium"
+  | "absDollarVanna"
+  | "perContractDollarVanna"
   | "oi"
   | "volume"
   | "strike";
@@ -37,14 +39,17 @@ export interface DollarGammaContractRow {
   delta: number;
   gamma: number;
   theta: number;
+  vanna: number;
   perContract1Pct: number;
   perContract1Dollar: number;
   perContractPnl1Pct: number;
   perContractDollarGamma: number;
+  perContractDollarVanna: number;
   dg1Pct: number;
   dg1Dollar: number;
   dgPnl1Pct: number;
   dollarGamma: number;
+  dollarVanna: number;
   dollarTheta: number;
   gammaPerDollarPremium: number | null;
   distPct: number;
@@ -57,6 +62,11 @@ export interface DollarGammaStrikeBin {
   net: number;
   gross: number;
   cumulativeNet: number;
+  callVanna: number;
+  putVanna: number;
+  netVanna: number;
+  grossVanna: number;
+  cumulativeNetVanna: number;
   callOI: number;
   putOI: number;
   callVolume: number;
@@ -74,8 +84,13 @@ export interface DollarGammaExpiryBin {
   net: number;
   gross: number;
   shareOfGrossPct: number;
+  callVanna: number;
+  putVanna: number;
+  netVanna: number;
+  grossVanna: number;
   contractsCount: number;
   topStrike: number | null;
+  topVannaStrike: number | null;
 }
 
 export interface DollarGammaScenarioPoint {
@@ -83,6 +98,12 @@ export interface DollarGammaScenarioPoint {
   targetSpot: number;
   hedgeFlowUsd: number;
   convexityPnlUsd: number;
+}
+
+export interface DollarVannaScenarioPoint {
+  ivShockPts: number;
+  optionDeltaChangeUsd: number;
+  dealerHedgeFlowUsd: number;
 }
 
 export interface DollarGammaReport {
@@ -100,6 +121,15 @@ export interface DollarGammaReport {
   netCashGammaPnl1Pct: number;
   totalDollarTheta: number;
   gammaThetaRatio: number | null;
+  netDollarVanna: number;
+  grossDollarVanna: number;
+  callDollarVanna: number;
+  putDollarVanna: number;
+  peakVannaCallWall: number | null;
+  peakVannaPutWall: number | null;
+  peakNetVannaStrike: number | null;
+  vannaFlipStrike: number | null;
+  vannaHedgeFlowDrop1Vol: number;
   peakCallWall: number | null;
   peakPutWall: number | null;
   peakNetStrike: number | null;
@@ -113,11 +143,13 @@ export interface DollarGammaReport {
   byStrike: DollarGammaStrikeBin[];
   byExpiry: DollarGammaExpiryBin[];
   scenarios: DollarGammaScenarioPoint[];
+  vannaScenarios: DollarVannaScenarioPoint[];
   contracts: DollarGammaContractRow[];
 }
 
 const CONTRACT_MULTIPLIER = 100;
 const SCENARIO_MOVES_PCT = [-3, -2, -1, -0.5, 0.5, 1, 2, 3];
+const VANNA_IV_SHOCK_PTS = [-4, -2, -1, -0.5, 0.5, 1, 2, 4];
 
 function finiteNum(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -151,26 +183,44 @@ export function computeSpotMoveImpact(
   };
 }
 
-function findNearestGammaFlip(
-  byStrike: DollarGammaStrikeBin[],
+/**
+ * Compute dealer option delta-notional shift and offsetting equity hedge flow for an IV shock (vol pts).
+ * Positive dealerHedgeFlowUsd indicates dealer buying pressure (e.g. Vanna Rally on IV drop when Net $Vanna > 0).
+ */
+export function computeVannaIvShockImpact(
+  netDollarVanna: number,
+  ivShockPts: number,
+): DollarVannaScenarioPoint {
+  return {
+    ivShockPts,
+    optionDeltaChangeUsd: netDollarVanna * ivShockPts,
+    dealerHedgeFlowUsd: -netDollarVanna * ivShockPts,
+  };
+}
+
+function findNearestZeroCrossing<T extends { strike: number }>(
+  rows: T[],
+  getVal: (row: T) => number,
   spot: number,
-  fallbackFlip: number | null,
+  fallback: number | null,
 ): number | null {
-  if (byStrike.length < 2) return fallbackFlip ?? null;
+  if (rows.length < 2) return fallback ?? null;
   const crossings: number[] = [];
-  for (let i = 1; i < byStrike.length; i++) {
-    const prev = byStrike[i - 1];
-    const curr = byStrike[i];
-    if (prev.net === 0 && curr.net === 0) continue;
-    if ((prev.net < 0 && curr.net >= 0) || (prev.net > 0 && curr.net <= 0)) {
-      const denom = curr.net - prev.net;
+  for (let i = 1; i < rows.length; i++) {
+    const prev = rows[i - 1];
+    const curr = rows[i];
+    const prevVal = getVal(prev);
+    const currVal = getVal(curr);
+    if (prevVal === 0 && currVal === 0) continue;
+    if ((prevVal < 0 && currVal >= 0) || (prevVal > 0 && currVal <= 0)) {
+      const denom = currVal - prevVal;
       if (Math.abs(denom) > 1e-12) {
-        const ratio = -prev.net / denom;
+        const ratio = -prevVal / denom;
         crossings.push(prev.strike + ratio * (curr.strike - prev.strike));
       }
     }
   }
-  if (!crossings.length) return fallbackFlip ?? null;
+  if (!crossings.length) return fallback ?? null;
   if (!(spot > 0)) return crossings[0];
   return crossings.reduce((best, val) =>
     Math.abs(val - spot) < Math.abs(best - spot) ? val : best,
@@ -246,6 +296,14 @@ export function buildDollarGammaReport(
       const thetaVal = finiteNum(s.theta) ?? 0;
       const dollarTheta = sign * thetaVal * weight * CONTRACT_MULTIPLIER;
 
+      const vannaVal = finiteNum(s.vanna) ?? 0;
+      const perContractDollarVanna =
+        spot > 0 ? vannaVal * 0.01 * CONTRACT_MULTIPLIER * spot : 0;
+      const dollarVanna =
+        filters.signMode === "gross"
+          ? Math.abs(perContractDollarVanna) * weight
+          : (s.option_type === "call" ? 1 : -1) * perContractDollarVanna * weight;
+
       const midVal = finiteNum(s.mid_price) ?? 0;
       const gammaPerDollarPremium =
         midVal > 0 && perContract1Pct >= 0
@@ -269,14 +327,17 @@ export function buildDollarGammaReport(
         delta: Number.isFinite(s.delta) ? s.delta : 0,
         gamma: s.gamma,
         theta: thetaVal,
+        vanna: vannaVal,
         perContract1Pct,
         perContract1Dollar,
         perContractPnl1Pct,
         perContractDollarGamma,
+        perContractDollarVanna,
         dg1Pct,
         dg1Dollar,
         dgPnl1Pct,
         dollarGamma,
+        dollarVanna,
         dollarTheta,
         gammaPerDollarPremium,
         distPct,
@@ -292,6 +353,10 @@ export function buildDollarGammaReport(
   let netDollarGamma1Dollar = 0;
   let netCashGammaPnl1Pct = 0;
   let totalDollarTheta = 0;
+  let netDollarVanna = 0;
+  let grossDollarVanna = 0;
+  let callDollarVanna = 0;
+  let putDollarVanna = 0;
   let zeroToOneDteGross = 0;
 
   const strikeMap = new Map<number, DollarGammaStrikeBin>();
@@ -305,8 +370,13 @@ export function buildDollarGammaReport(
       put: number;
       net: number;
       gross: number;
+      callVanna: number;
+      putVanna: number;
+      netVanna: number;
+      grossVanna: number;
       contractsCount: number;
       strikeAbs: Map<number, number>;
+      strikeVannaAbs: Map<number, number>;
     }
   >();
 
@@ -317,6 +387,12 @@ export function buildDollarGammaReport(
 
     if (r.optionType === "call") callDollarGamma += r.dollarGamma;
     else putDollarGamma += r.dollarGamma;
+
+    netDollarVanna += r.dollarVanna;
+    const absDv = Math.abs(r.dollarVanna);
+    grossDollarVanna += absDv;
+    if (r.optionType === "call") callDollarVanna += r.dollarVanna;
+    else putDollarVanna += r.dollarVanna;
 
     netDollarGamma1Pct += r.dg1Pct;
     netDollarGamma1Dollar += r.dg1Dollar;
@@ -331,6 +407,11 @@ export function buildDollarGammaReport(
       net: 0,
       gross: 0,
       cumulativeNet: 0,
+      callVanna: 0,
+      putVanna: 0,
+      netVanna: 0,
+      grossVanna: 0,
+      cumulativeNetVanna: 0,
       callOI: 0,
       putOI: 0,
       callVolume: 0,
@@ -339,15 +420,19 @@ export function buildDollarGammaReport(
     };
     if (r.optionType === "call") {
       sBin.call += r.dollarGamma;
+      sBin.callVanna += r.dollarVanna;
       sBin.callOI += r.oi;
       sBin.callVolume += r.volume ?? 0;
     } else {
       sBin.put += r.dollarGamma;
+      sBin.putVanna += r.dollarVanna;
       sBin.putOI += r.oi;
       sBin.putVolume += r.volume ?? 0;
     }
     sBin.net += r.dollarGamma;
     sBin.gross += absDg;
+    sBin.netVanna += r.dollarVanna;
+    sBin.grossVanna += absDv;
     strikeMap.set(r.strike, sBin);
 
     const eBin = expiryMap.get(r.expiry) ?? {
@@ -358,23 +443,39 @@ export function buildDollarGammaReport(
       put: 0,
       net: 0,
       gross: 0,
+      callVanna: 0,
+      putVanna: 0,
+      netVanna: 0,
+      grossVanna: 0,
       contractsCount: 0,
       strikeAbs: new Map<number, number>(),
+      strikeVannaAbs: new Map<number, number>(),
     };
-    if (r.optionType === "call") eBin.call += r.dollarGamma;
-    else eBin.put += r.dollarGamma;
+    if (r.optionType === "call") {
+      eBin.call += r.dollarGamma;
+      eBin.callVanna += r.dollarVanna;
+    } else {
+      eBin.put += r.dollarGamma;
+      eBin.putVanna += r.dollarVanna;
+    }
     eBin.net += r.dollarGamma;
     eBin.gross += absDg;
+    eBin.netVanna += r.dollarVanna;
+    eBin.grossVanna += absDv;
     eBin.contractsCount += 1;
     eBin.strikeAbs.set(r.strike, (eBin.strikeAbs.get(r.strike) ?? 0) + absDg);
+    eBin.strikeVannaAbs.set(r.strike, (eBin.strikeVannaAbs.get(r.strike) ?? 0) + absDv);
     expiryMap.set(r.expiry, eBin);
   }
 
   const byStrike = Array.from(strikeMap.values()).sort((a, b) => a.strike - b.strike);
   let runningNet = 0;
+  let runningNetVanna = 0;
   for (const sBin of byStrike) {
     runningNet += sBin.net;
     sBin.cumulativeNet = runningNet;
+    runningNetVanna += sBin.netVanna;
+    sBin.cumulativeNetVanna = runningNetVanna;
   }
 
   let peakCallWall: number | null = null;
@@ -383,6 +484,13 @@ export function buildDollarGammaReport(
   let maxPutAbs = 0;
   let peakNetStrike: number | null = null;
   let maxNetAbs = 0;
+
+  let peakVannaCallWall: number | null = null;
+  let maxVannaCallAbs = 0;
+  let peakVannaPutWall: number | null = null;
+  let maxVannaPutAbs = 0;
+  let peakNetVannaStrike: number | null = null;
+  let maxNetVannaAbs = 0;
 
   for (const sBin of byStrike) {
     if (Math.abs(sBin.call) > maxCallAbs) {
@@ -397,6 +505,18 @@ export function buildDollarGammaReport(
       maxNetAbs = Math.abs(sBin.net);
       peakNetStrike = sBin.strike;
     }
+    if (Math.abs(sBin.callVanna) > maxVannaCallAbs) {
+      maxVannaCallAbs = Math.abs(sBin.callVanna);
+      peakVannaCallWall = sBin.strike;
+    }
+    if (Math.abs(sBin.putVanna) > maxVannaPutAbs) {
+      maxVannaPutAbs = Math.abs(sBin.putVanna);
+      peakVannaPutWall = sBin.strike;
+    }
+    if (Math.abs(sBin.netVanna) > maxNetVannaAbs) {
+      maxNetVannaAbs = Math.abs(sBin.netVanna);
+      peakNetVannaStrike = sBin.strike;
+    }
   }
 
   const sortedStrikeGross = [...byStrike].sort((a, b) => b.gross - a.gross);
@@ -406,7 +526,12 @@ export function buildDollarGammaReport(
 
   const gammaFlipStrike =
     filters.signMode === "dealer"
-      ? findNearestGammaFlip(byStrike, spot, data.gamma_flip)
+      ? findNearestZeroCrossing(byStrike, (b) => b.net, spot, data.gamma_flip)
+      : null;
+
+  const vannaFlipStrike =
+    filters.signMode === "dealer"
+      ? findNearestZeroCrossing(byStrike, (b) => b.netVanna, spot, null)
       : null;
 
   const byExpiry: DollarGammaExpiryBin[] = Array.from(expiryMap.values())
@@ -420,6 +545,14 @@ export function buildDollarGammaReport(
           topStrike = strike;
         }
       });
+      let topVannaStrike: number | null = null;
+      let topVannaAbs = 0;
+      e.strikeVannaAbs.forEach((val, strike) => {
+        if (val > topVannaAbs) {
+          topVannaAbs = val;
+          topVannaStrike = strike;
+        }
+      });
       return {
         expiry: e.expiry,
         label: expiryLabel(e.expiry),
@@ -430,8 +563,13 @@ export function buildDollarGammaReport(
         net: e.net,
         gross: e.gross,
         shareOfGrossPct: grossDollarGamma > 0 ? (e.gross / grossDollarGamma) * 100 : 0,
+        callVanna: e.callVanna,
+        putVanna: e.putVanna,
+        netVanna: e.netVanna,
+        grossVanna: e.grossVanna,
         contractsCount: e.contractsCount,
         topStrike,
+        topVannaStrike,
       };
     });
 
@@ -446,6 +584,10 @@ export function buildDollarGammaReport(
   const scenarios = SCENARIO_MOVES_PCT.map((movePct) =>
     computeSpotMoveImpact(spot, netDollarGamma1Pct, netCashGammaPnl1Pct, movePct),
   );
+  const vannaScenarios = VANNA_IV_SHOCK_PTS.map((ivShockPts) =>
+    computeVannaIvShockImpact(netDollarVanna, ivShockPts),
+  );
+  const vannaHedgeFlowDrop1Vol = computeVannaIvShockImpact(netDollarVanna, -1).dealerHedgeFlowUsd;
 
   return {
     spot,
@@ -462,6 +604,15 @@ export function buildDollarGammaReport(
     netCashGammaPnl1Pct,
     totalDollarTheta,
     gammaThetaRatio,
+    netDollarVanna,
+    grossDollarVanna,
+    callDollarVanna,
+    putDollarVanna,
+    peakVannaCallWall,
+    peakVannaPutWall,
+    peakNetVannaStrike,
+    vannaFlipStrike,
+    vannaHedgeFlowDrop1Vol,
     peakCallWall,
     peakPutWall,
     peakNetStrike,
@@ -475,6 +626,7 @@ export function buildDollarGammaReport(
     byStrike,
     byExpiry,
     scenarios,
+    vannaScenarios,
     contracts: rows,
   };
 }
@@ -490,6 +642,10 @@ export function sortDollarGammaContracts(
         return Math.abs(b.perContractDollarGamma) - Math.abs(a.perContractDollarGamma);
       case "gammaPerDollarPremium":
         return (b.gammaPerDollarPremium ?? -1) - (a.gammaPerDollarPremium ?? -1);
+      case "absDollarVanna":
+        return Math.abs(b.dollarVanna) - Math.abs(a.dollarVanna);
+      case "perContractDollarVanna":
+        return Math.abs(b.perContractDollarVanna) - Math.abs(a.perContractDollarVanna);
       case "oi":
         return b.oi - a.oi;
       case "volume":
@@ -526,6 +682,9 @@ export function dollarGammaCsv(data: GreeksSnapshot, rows: DollarGammaContractRo
     "cash_gamma_pnl_1pct",
     "gamma_per_dollar_premium",
     "dollar_theta",
+    "vanna",
+    "per_contract_dollar_vanna_1v",
+    "dollar_vanna_1v",
   ];
   const cell = (value: string | number | null) => {
     const text = String(value ?? "");
@@ -556,6 +715,9 @@ export function dollarGammaCsv(data: GreeksSnapshot, rows: DollarGammaContractRo
         Number(r.dgPnl1Pct.toFixed(2)),
         r.gammaPerDollarPremium !== null ? Number(r.gammaPerDollarPremium.toFixed(4)) : null,
         Number(r.dollarTheta.toFixed(2)),
+        r.vanna,
+        Number(r.perContractDollarVanna.toFixed(4)),
+        Number(r.dollarVanna.toFixed(2)),
       ]
         .map(cell)
         .join(","),

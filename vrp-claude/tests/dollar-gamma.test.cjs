@@ -14,6 +14,7 @@ require.extensions[".ts"] = (mod, filename) =>
 const {
   buildDollarGammaReport,
   computeSpotMoveImpact,
+  computeVannaIvShockImpact,
   sortDollarGammaContracts,
   dollarGammaCsv,
 } = require("../app/lib/dollarGamma.ts");
@@ -250,4 +251,58 @@ test("Spot move impact, contract sorting, and CSV escaping work accurately", () 
   const csv = dollarGammaCsv({ ...snap, ticker: "=HYPERLINK(\"bad\")" }, byEff);
   assert.ok(csv.includes("'=HYPERLINK("));
   assert.ok(csv.includes("per_contract_dollar_gamma_1pct"));
+  assert.ok(csv.includes("dollar_vanna_1v"));
+});
+
+test("Dollar Vanna computes exact per-vol-pt notional, Vanna Flip crossing, and IV shock flow", () => {
+  const snap = makeSnapshot();
+  // Spot = 200. Per contract $V = vanna * 0.01 * 100 * 200 = vanna * 200
+  // Assign realistic vanna crossing 0 between strike 95 and 100:
+  // put95 (oi=100, sign=-1): vanna = 0.25 => +1 * -1 * 0.25 * 200 * 100 = -5,000
+  // call100 (oi=50, sign=+1): vanna = 0.30 => +1 * 0.30 * 200 * 50 = +3,000
+  // call105 (oi=40, sign=+1): vanna = 0.15 => +1 * 0.15 * 200 * 40 = +1,200
+  snap.by_expiry["1"].strikes[0].vanna = 0.30;
+  snap.by_expiry["1"].strikes[1].vanna = 0.25;
+  snap.by_expiry["7"].strikes[0].vanna = 0.30;
+  snap.by_expiry["7"].strikes[1].vanna = 0.15;
+
+  const rep = buildDollarGammaReport(snap, baseFilters);
+  assert.equal(rep.netDollarVanna, -800);
+  assert.equal(rep.grossDollarVanna, 9200);
+  assert.equal(rep.callDollarVanna, 4200);
+  assert.equal(rep.putDollarVanna, -5000);
+  assert.equal(rep.peakVannaCallWall, 100);
+  assert.equal(rep.peakVannaPutWall, 95);
+  assert.equal(rep.peakNetVannaStrike, 95);
+
+  // Vanna flip linear zero crossing between (95, -5000) and (100, +3000):
+  // 95 + (5000 / 8000) * 5 = 95 + 3.125 = 98.125
+  assert.ok(Math.abs(rep.vannaFlipStrike - 98.125) < 1e-6);
+
+  // IV shock of -2 vol pts with +5000 net $Vanna => optionDeltaChange = -10,000, dealerBuyFlow = +10,000
+  const ivShock = computeVannaIvShockImpact(5000, -2);
+  assert.equal(ivShock.optionDeltaChangeUsd, -10000);
+  assert.equal(ivShock.dealerHedgeFlowUsd, 10000);
+
+  // Gross mode forces all puts positive & omits vannaFlipStrike
+  const grossRep = buildDollarGammaReport(snap, { ...baseFilters, signMode: "gross" });
+  assert.equal(grossRep.netDollarVanna, 9200);
+  assert.equal(grossRep.vannaFlipStrike, null);
+
+  // Sort by absDollarVanna & perContractDollarVanna
+  const byAbsVanna = sortDollarGammaContracts(rep.contracts, "absDollarVanna");
+  assert.equal(byAbsVanna[0].strike, 95); // |-5000| > 3000 > 1200
+  const byPerCtVanna = sortDollarGammaContracts(rep.contracts, "perContractDollarVanna");
+  assert.equal(byPerCtVanna[0].strike, 100); // |0.3*200|=60 > |0.25*200|=50
+});
+
+test("Vanna Flip returns null when net Dollar Vanna never crosses zero", () => {
+  const snap = makeSnapshot();
+  // All strikes negative/positive same sign => no crossing
+  snap.by_expiry["1"].strikes[0].vanna = 0.2; // +
+  snap.by_expiry["1"].strikes[1].vanna = -0.2; // put sign=-1 => -(-0.2) = +
+  snap.by_expiry["7"].strikes[0].vanna = 0.2;
+  snap.by_expiry["7"].strikes[1].vanna = 0.2;
+  const rep = buildDollarGammaReport(snap, baseFilters);
+  assert.equal(rep.vannaFlipStrike, null);
 });

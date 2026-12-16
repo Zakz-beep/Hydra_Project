@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { Bar, CartesianGrid, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Crosshair, SlidersHorizontal } from "lucide-react";
 import { GreeksSnapshot, fmtGex } from "../../lib/greeks";
-import { ExposureMetric, exposureByStrike, strongestOIStrike } from "../../lib/greeksExposure";
+import { ExposureMetric, exposureByStrike, findExposureZeroCrossing, strongestOIStrike } from "../../lib/greeksExposure";
 
 const control = "rounded-md border border-zinc-700 bg-zinc-950 px-2 py-2 text-xs text-zinc-200 focus-visible:outline focus-visible:outline-cyan-400";
 const price = (value: number | null) => value === null ? "—" : `$${value.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
@@ -17,23 +17,26 @@ export default function GreeksExposureMap({ data }: { data: GreeksSnapshot }) {
   const selectedBucket = bucket === "all" || data.by_expiry?.[bucket] ? bucket : "all";
   const allRows = useMemo(() => exposureByStrike(data, selectedBucket, metric), [data, selectedBucket, metric]);
   const rows = allRows.filter(row => range === "all" || Math.abs(row.strike / data.spot - 1) <= Number(range) / 100);
+  const dollarVannaRows = useMemo(() => exposureByStrike(data, selectedBucket, "dollar_vanna"), [data, selectedBucket]);
+  const vannaFlip = useMemo(() => findExposureZeroCrossing(dollarVannaRows, data.spot), [dollarVannaRows, data.spot]);
   const selected = selectedBucket === "all" ? null : data.by_expiry?.[selectedBucket];
   const flip = selected ? selected.gamma_flip : data.gamma_flip;
   const levels = [
     { label: "Largest call OI", value: strongestOIStrike(allRows, "callOI"), color: "text-emerald-400" },
     { label: "Largest put OI", value: strongestOIStrike(allRows, "putOI"), color: "text-rose-400" },
     { label: "Gamma flip", value: flip ?? null, color: "text-amber-300" },
+    { label: "Vanna flip", value: vannaFlip, color: "text-violet-400" },
     ...(selected ? [{ label: "Bucket max pain", value: selected.max_pain, color: "text-cyan-300" }] : []),
   ];
   const net = rows.reduce((sum, row) => sum + row.net, 0);
-  const unit = metric === "gex" ? "USD / 1% spot move" : metric === "dollar_gamma" ? "USD / $1 spot move" : "Model exposure (USD)";
+  const unit = metric === "gex" ? "USD / 1% spot move" : metric === "dollar_gamma" ? "USD / $1 spot move" : metric === "dollar_vanna" ? "USD / +1 vol pt IV move" : "Model exposure (USD)";
 
   return <section aria-label="Exposure map" className="grid min-w-0 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40 lg:grid-cols-[minmax(0,1fr)_240px]">
     <div className="min-w-0 p-4 sm:p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div><h3 className="flex items-center gap-2 text-sm font-semibold"><SlidersHorizontal size={15} className="text-cyan-400" />Exposure by strike</h3><p className="mt-1 text-xs text-zinc-400">See where the options inventory is concentrated.</p></div>
-        <div className="flex gap-1 rounded-lg border border-zinc-800 bg-zinc-950 p-1" aria-label="Exposure metric">
-          {(["gex", "dollar_gamma", "vanna", "charm"] as const).map(name => <button key={name} aria-pressed={metric === name} onClick={() => setMetric(name)} className={`rounded px-3 py-1.5 text-xs font-mono focus-visible:outline focus-visible:outline-cyan-400 ${metric === name ? "bg-zinc-800 text-cyan-300" : "text-zinc-400 hover:text-zinc-100"}`}>{name === "gex" ? "GEX" : name === "dollar_gamma" ? "Dollar Γ" : name[0].toUpperCase() + name.slice(1)}</button>)}
+        <div className="flex flex-wrap gap-1 rounded-lg border border-zinc-800 bg-zinc-950 p-1" aria-label="Exposure metric">
+          {(["gex", "dollar_gamma", "dollar_vanna", "vanna", "charm"] as const).map(name => <button key={name} aria-pressed={metric === name} onClick={() => setMetric(name)} className={`rounded px-3 py-1.5 text-xs font-mono focus-visible:outline focus-visible:outline-cyan-400 ${metric === name ? "bg-zinc-800 text-cyan-300" : "text-zinc-400 hover:text-zinc-100"}`}>{name === "gex" ? "GEX" : name === "dollar_gamma" ? "Dollar Γ" : name === "dollar_vanna" ? "Dollar V" : name[0].toUpperCase() + name.slice(1)}</button>)}
         </div>
       </div>
       <div className="mt-4 flex flex-wrap items-center gap-3 font-mono">
@@ -51,6 +54,9 @@ export default function GreeksExposureMap({ data }: { data: GreeksSnapshot }) {
             <Tooltip contentStyle={{ background: "#09090b", border: "1px solid #3f3f46", borderRadius: 8, fontSize: 12 }} labelFormatter={value => `Strike ${price(Number(value))}`} formatter={(value: number) => fmtGex(value)} />
             <ReferenceLine y={0} stroke="#52525b" />
             <ReferenceLine x={data.spot} ifOverflow="extendDomain" stroke="#22d3ee" strokeDasharray="4 4" label={{ value: "Spot", position: "top", fill: "#22d3ee", fontSize: 10 }} />
+            {vannaFlip !== null && (metric === "dollar_vanna" || metric === "vanna") && (
+              <ReferenceLine x={vannaFlip} ifOverflow="extendDomain" stroke="#c084fc" strokeDasharray="3 3" label={{ value: "V Flip", position: "insideTopRight", fill: "#c084fc", fontSize: 10 }} />
+            )}
             <Bar dataKey="call" name="Calls" stackId="exposure" fill="#34d399" maxBarSize={12} isAnimationActive={false} />
             <Bar dataKey="put" name="Puts" stackId="exposure" fill="#fb7185" maxBarSize={12} isAnimationActive={false} />
             <Line dataKey="net" name="Net" stroke="#e4e4e7" strokeWidth={1.5} dot={false} isAnimationActive={false} />
