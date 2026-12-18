@@ -21,6 +21,7 @@ const Surfaces = dynamic(() => import("./GreeksSurfaces"), { ssr: false, loading
 const Vanna = dynamic(() => import("./VannaLab"), { ssr: false, loading });
 const DollarGamma = dynamic(() => import("./DollarGammaPanel"), { ssr: false, loading });
 const RiskReversalSkew = dynamic(() => import("./RiskReversalSkewPanel"), { ssr: false, loading });
+const NetPremiumDrift = dynamic(() => import("./NetPremiumDriftPanel"), { ssr: false, loading });
 const HedgeFlow = dynamic(() => import("./HedgeFlowMap"), { ssr: false, loading });
 const Chain = dynamic(() => import("./GreeksChainExplorer"), { loading });
 const ContractDesk = dynamic(() => import("./ContractWorkspace"), { ssr: false, loading });
@@ -40,7 +41,7 @@ const EtfConstituents = dynamic(() => import("./EtfConstituentPanel"), { loading
 const RvVix = dynamic(() => import("./RvVixPanel"), { ssr: false, loading });
 const NeonHistory = dynamic(() => import("./NeonDbOptionsHistory"), { ssr: false, loading });
 
-const tabs = ["Overview", "Dollar Gamma", "Risk Reversal Skew", "Strikes", "Contracts", "Surfaces", "Hedge flow", "Vanna lab", "Open interest", "Volume (Vol/OI)", "Scenarios", "Unusual flow", "ETF constituents", "RV vs VIX", "Neon DB History", "History", "Backtest", "Signals", "AI research"] as const;
+const tabs = ["Overview", "Dollar Gamma", "Risk Reversal Skew", "Net Premium Drift", "Strikes", "Contracts", "Surfaces", "Hedge flow", "Vanna lab", "Open interest", "Volume (Vol/OI)", "Scenarios", "Unusual flow", "ETF constituents", "RV vs VIX", "Neon DB History", "History", "Backtest", "Signals", "AI research"] as const;
 type Tab = typeof tabs[number];
 const presets = ["SPY", "SPX", "QQQ", "NDX", "VIX", "IWM", "NVDA", "TSLA"];
 const descriptions: Record<Tab, string> = {
@@ -50,6 +51,7 @@ const descriptions: Record<Tab, string> = {
   Overview: "Model exposure from the eligible options sample; not observed dealer positions.",
   "Dollar Gamma": "Convert option gamma & vanna into USD exposure per spot/IV move, Gamma & Vanna Flip crossings, hedge flow ladders, and convexity P&L efficiency.",
   "Risk Reversal Skew": "Track 25Δ & 10Δ Risk Reversal skew, Butterfly wing curvature, vol-normalized skew, delta-space smiles, and Neon DB skew percentiles.",
+  "Net Premium Drift": "Monitor cumulative intraday Call vs Put Net Premium Drift against spot, Δ-adjusted flow, Vol > OI opening share, and top option dollar magnets.",
   Strikes: "Explore individual contracts and export your filtered chain.",
   Contracts: "Inspect one contract: historical candles, quotes, Greeks and selected-contract streaming.",
   Surfaces: "Explore how volatility and exposure vary across strikes and expiries.",
@@ -166,6 +168,7 @@ export default function GreeksWorkspace({ ticker, onTickerChange }: { ticker: st
         {tab === "Overview" && <GreeksOverview data={data} ticker={ticker} />}
         {tab === "Dollar Gamma" && <DollarGamma data={data} onOpenContract={symbol => { setSelectedContract(symbol); setTab("Contracts"); }} />}
         {tab === "Risk Reversal Skew" && <RiskReversalSkew data={data} onOpenContract={symbol => { setSelectedContract(symbol); setTab("Contracts"); }} />}
+        {tab === "Net Premium Drift" && <NetPremiumDrift data={data} onOpenContract={symbol => { setSelectedContract(symbol); setTab("Contracts"); }} />}
         {tab === "Strikes" && <Chain data={data} onOpenContract={symbol => { setSelectedContract(symbol); setTab('Contracts'); }} />}
         {tab === "Contracts" && <ContractDesk key={`${ticker}-${selectedContract || ''}`} data={data} initialSymbol={selectedContract} />}
         {tab === "Surfaces" && <Surfaces data={data} />}

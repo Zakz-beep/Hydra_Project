@@ -41,6 +41,7 @@ from options_map import archive as options_map_archive, model_capture, validate_
 from alpaca_options import provider_status, OptionsDataError, timestamp as alpaca_timestamp
 from vanna_lab import vanna_scenario, iv_watch
 from hedge_flow import hedge_flow_scenario, hedge_flow_live
+from net_premium_drift import compute_net_premium_drift
 
 # ═══════════════════════════════════════════════
 # APP INIT
@@ -960,6 +961,26 @@ def get_unusual_activity(ticker: str = Query(default="SPY"), min_volume: int = Q
             'flow_basis':'Alpaca daily bar volume / dated OI; no aggressor, sweep, block or opening/closing identification.',
             'premium_basis':'Volume × current indicative midpoint × 100 is a notional proxy, not traded premium.',
             'cache':snap.get('cache')}
+
+
+@app.get("/api/greeks/net-premium-drift")
+def get_net_premium_drift(
+    ticker: str = Query(default="SPY"),
+    timeframe: Literal["5Min", "15Min"] = Query(default="5Min"),
+    expiry: str = Query(default="all"),
+    refresh: bool = Query(default=False),
+):
+    """Intraday 5Min/15Min Call vs Put Net Premium Drift across top active Alpaca contracts."""
+    snap = _get_snapshot(ticker.upper(), force=False)
+    try:
+        return compute_net_premium_drift(
+            snap,
+            timeframe=timeframe,
+            expiry=expiry,
+            refresh=refresh,
+        )
+    except OptionsDataError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
 @app.get("/api/greeks/oi-change")
 def get_greeks_oi_change(ticker: str = Query(default="SPY")):
     """
