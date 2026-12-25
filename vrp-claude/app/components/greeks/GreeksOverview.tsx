@@ -1,6 +1,7 @@
 import { GreeksSnapshot, fmtGex, fmtGammaExposure } from "../../lib/greeks";
 import { buildRiskReversalReport } from "../../lib/riskReversalSkew";
 import { buildNetPremiumReport } from "../../lib/netPremiumDrift";
+import { buildVolatilityAdjustedYieldReport } from "../../lib/volatilityAdjustedYield";
 import GreeksExposureMap from "./GreeksExposureMap";
 
 function MetricCard({ label, value, sub, highlight, tooltip }: { label: string; value: string; sub: string; highlight: string; tooltip?: string }) {
@@ -32,6 +33,32 @@ export default function GreeksOverview({ data }: { data: GreeksSnapshot; ticker:
   const premDisplay = premFlow.hasVolumeData
     ? `${fmtGex(premFlow.netPremiumUsd)} (${premFlow.netPremiumUsd >= 0 ? "Call" : "Put"})`
     : "N/A";
+  const vay = buildVolatilityAdjustedYieldReport(data, {
+    side: "all",
+    collateralBasis: "secured",
+    priceMode: "mid",
+    ivQuality: "screened",
+    expiry: "all",
+    minDte: 1,
+    maxDte: 90,
+    minDelta: 0.12,
+    maxDelta: 0.42,
+    minOi: 10,
+    otmOnly: true,
+    riskFreePct:
+      typeof data.provenance?.risk_free_rate === "number" &&
+      Number.isFinite(data.provenance.risk_free_rate)
+        ? data.provenance.risk_free_rate * 100
+        : 4.5,
+    rvPct: null,
+    maxSpreadPct: 35,
+  });
+  const vayDisplay =
+    vay.strangle25Vay !== null
+      ? `${vay.strangle25Vay.toFixed(2)}× (${vay.strangle25AnnYieldPct?.toFixed(1)}% p.a.)`
+      : vay.medianVolAdjYield !== null
+        ? `${vay.medianVolAdjYield.toFixed(2)}× med`
+        : "N/A";
   const signalCards = [
     { title: "Gamma regime", value: data.signals.gex_regime, detail: data.signals.gex_desc },
     { title: "Vanna", value: data.signals.vanna_signal, detail: data.signals.vanna_desc },
@@ -61,7 +88,7 @@ export default function GreeksOverview({ data }: { data: GreeksSnapshot; ticker:
       <section className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
         <h3 className="text-sm font-semibold">Chain coverage</h3>
         <dl className="mt-4 space-y-3 text-xs font-mono">
-          {[["Contracts", buckets.reduce((s, b) => s + b.n_strikes, 0).toLocaleString()], ["Expiry buckets", buckets.length], ["Call OI", calls.toLocaleString()], ["Put OI", puts.toLocaleString()], ["Put / call OI", calls > 0 ? (puts / calls).toFixed(2) : "N/A"], ["25Δ RR Skew", skewDisplay], ["Net Prem Flow", premDisplay]].map(([label, value]) => <div key={label} className="flex justify-between gap-3"><dt className="text-zinc-400">{label}</dt><dd className="text-zinc-100">{value}</dd></div>)}
+          {[["Contracts", buckets.reduce((s, b) => s + b.n_strikes, 0).toLocaleString()], ["Expiry buckets", buckets.length], ["Call OI", calls.toLocaleString()], ["Put OI", puts.toLocaleString()], ["Put / call OI", calls > 0 ? (puts / calls).toFixed(2) : "N/A"], ["25Δ RR Skew", skewDisplay], ["Net Prem Flow", premDisplay], ["25Δ Strangle VAY", vayDisplay]].map(([label, value]) => <div key={label} className="flex justify-between gap-3"><dt className="text-zinc-400">{label}</dt><dd className="text-zinc-100">{value}</dd></div>)}
         </dl>
         <p className="mt-4 border-t border-zinc-800 pt-3 text-xs leading-relaxed text-zinc-400">OI reflects provider reporting cycles. Refreshing a snapshot does not imply new open interest.</p>
         {typeof dgci === "number" && Number.isFinite(dgci) && <div className="mt-4 border-t border-zinc-800 pt-3">
